@@ -1,26 +1,35 @@
-import cors from "cors";
 import express from "express";
+import cors from "cors";
 import { env } from "./config/env";
-import { initDb, pool } from "./db/pool";
+import { initDb } from "./db/pool";
+import authRoutes from "./routes/auth";
+import documentRoutes from "./routes/documents";
+import chatRoutes from "./routes/chat";
 
 const app = express();
 
-app.use(cors({ origin: env.frontendUrl }));
+app.use(cors({ origin: env.frontendUrl, credentials: true }));
 app.use(express.json());
 
 app.get("/health", (_req, res) => {
   res.json({ status: "ok" });
 });
 
+app.use("/api/auth", authRoutes);
+app.use("/api/documents", documentRoutes);
+app.use("/api/chat", chatRoutes);
+
 async function start(): Promise<void> {
+  if (!env.openaiApiKey) {
+    console.warn("Warning: OPENAI_API_KEY is not set in environment.");
+  }
   await initDb();
   app.listen(env.port, () => {
-    console.log(`API listening on http://localhost:${env.port}`);
+    console.log(`API running on http://localhost:${env.port}`);
   });
 }
 
-void start().catch(async (error: unknown) => {
-  console.error("Failed to start API", error);
-  await pool.end();
-  process.exitCode = 1;
+start().catch((err) => {
+  console.error("Failed to start API:", err);
+  process.exit(1);
 });
