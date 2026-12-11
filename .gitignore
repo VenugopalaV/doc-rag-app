@@ -11,6 +11,8 @@ venu/
 .env
 .env.local
 .env.*.local
+.env.*
+!.env.example
 
 # Local uploaded files & runtime data
 uploads/
