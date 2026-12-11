@@ -18,8 +18,7 @@
     "@types/node": "^22",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "ta
-    ilwindcss": "^4",
+    "tailwindcss": "^4",
     "typescript": "^5"
   }
 }
