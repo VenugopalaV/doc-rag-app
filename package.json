@@ -1,22 +1,18 @@
-
 {
   "name": "doc-rag-app",
-  "version": "1.0.0",
   "private": true,
   "workspaces": [
     "apps/api",
     "apps/web"
   ],
   "scripts": {
-    "dev": "npm run db:up && concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"",
-    "dev:api": "npm run dev --workspace apps/api",
-    "dev:web": "npm run dev --workspace apps/web",
-    "db:up": "docker compose up -d db",
+    "db:up": "docker compose up -d",
     "db:down": "docker compose down",
-    "build": "npm run build --workspaces --if-present",
-    "lint": "npm run lint --workspace apps/web"
+    "dev:api": "npm --workspace=apps/api run dev",
+    "dev:web": "npm --workspace=apps/web run dev",
+    "dev": "npx concurrently -k -n db,api,web -c cyan,yellow,green \"docker compose up -d && docker compose logs -f db\" \"npm --workspace=apps/api run dev\" \"npm --workspace=apps/web run dev\""
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "concurrently": "^9.0.0"
   }
 }
