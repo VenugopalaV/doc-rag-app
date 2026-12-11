@@ -6,3 +6,15 @@ build/
 out/
 coverage/
 
+# Environment & secrets (NEVER commit real secrets)
+.env
+.env.local
+.env.*.local
+
+# Local uploaded files & runtime data
+uploads/
+pgdata/
+
+# Logs & OS/editor files
+*.log
+.DS_Store
