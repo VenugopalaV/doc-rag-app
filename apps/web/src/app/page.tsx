@@ -1,0 +1,282 @@
+"use client";
+
+import { ChangeEvent, FormEvent, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import type { ChatMessage, DocumentItem } from "@/lib/types";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
+
+export default function HomePage() {
+  const router = useRouter();
+  const [token, setToken] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string>("");
+  const [docs, setDocs] = useState<DocumentItem[]>([]);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+
+  const [messages, setMessages] = useState<ChatMessage[]>([
+    {
+      id: "welcome",
+      role: "assistant",
+      content: "Upload a document on the left, then ask a question about what's inside.",
+    },
+  ]);
+  const [question, setQuestion] = useState("");
+  const [asking, setAsking] = useState(false);
+
+  useEffect(() => {
+    const savedToken = localStorage.getItem("docrag_token");
+    const savedEmail = localStorage.getItem("docrag_email") || "";
+    if (!savedToken) {
+      router.replace("/login");
+      return;
+    }
+    setToken(savedToken);
+    setUserEmail(savedEmail);
+    void fetchDocuments(savedToken);
+  }, [router]);
+
+  async function fetchDocuments(authToken: string) {
+    try {
+      const res = await fetch(`${API_URL}/api/documents`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setDocs(data.documents || []);
+      }
+    } catch {
+      // Ignore transient network error on initial load before API is started
+    }
+  }
+
+  function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0] || null;
+    setSelectedFile(file);
+    setUploadStatus(null);
+  }
+
+  async function handleUpload(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedFile || !token) return;
+
+    setUploading(true);
+    setUploadStatus(null);
+
+    try {
+      const formData = new FormData();
+      formData.append("file", selectedFile);
+
+      const res = await fetch(`${API_URL}/api/documents`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setUploadStatus(data.error || "Upload failed");
+        return;
+      }
+
+      setUploadStatus(`Uploaded "${selectedFile.name}"`);
+      setSelectedFile(null);
+      await fetchDocuments(token);
+    } catch {
+      setUploadStatus("Could not reach the backend server.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleAsk(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = question.trim();
+    if (!trimmed || !token || asking) return;
+
+    const userMsg: ChatMessage = {
+      id: `${Date.now()}-u`,
+      role: "user",
+      content: trimmed,
+    };
+
+    setMessages((prev) => [...prev, userMsg]);
+    setQuestion("");
+    setAsking(true);
+
+    try {
+      const res = await fetch(`${API_URL}/api/chat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ question: trimmed }),
+      });
+
+      const data = await res.json();
+      const replyText = res.ok
+        ? data.answer || "No answer returned."
+        : data.error || "Error getting answer.";
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-a`,
+          role: "assistant",
+          content: replyText,
+        },
+      ]);
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-err`,
+          role: "assistant",
+          content: "Could not reach the backend server.",
+        },
+      ]);
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  function handleLogout() {
+    localStorage.removeItem("docrag_token");
+    localStorage.removeItem("docrag_email");
+    router.replace("/login");
+  }
+
+  if (!token) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
+        Loading...
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col">
+      {/* Top Bar */}
+      <header className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-3">
+        <div className="flex items-center gap-3">
+          <span className="text-base font-semibold text-slate-900">DocRAG</span>
+          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+            Milestone 0
+          </span>
+        </div>
+        <div className="flex items-center gap-4 text-sm">
+          {userEmail && <span className="text-slate-600">{userEmail}</span>}
+          <button
+            onClick={handleLogout}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Sign out
+          </button>
+        </div>
+      </header>
+
+      {/* Main Split Workspace */}
+      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-6 p-6 md:grid-cols-12">
+        {/* Left Sidebar: Upload & Documents */}
+        <aside className="space-y-6 md:col-span-4">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h2 className="text-sm font-semibold text-slate-900">Upload Document</h2>
+            <form onSubmit={handleUpload} className="mt-3 space-y-3">
+              <input
+                type="file"
+                accept=".txt,.md,.pdf"
+                onChange={handleFileChange}
+                className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white hover:file:bg-slate-800"
+              />
+              <button
+                type="submit"
+                disabled={!selectedFile || uploading}
+                className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {uploading ? "Uploading & indexing..." : "Upload"}
+              </button>
+            </form>
+            {uploadStatus && (
+              <p className="mt-2 text-xs text-slate-700">{uploadStatus}</p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h2 className="text-sm font-semibold text-slate-900">Your Documents</h2>
+            {docs.length === 0 ? (
+              <p className="mt-2 text-xs text-slate-500">No documents uploaded yet.</p>
+            ) : (
+              <ul className="mt-3 space-y-2">
+                {docs.map((doc) => (
+                  <li
+                    key={doc.id}
+                    className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800"
+                  >
+                    {doc.title || doc.fileName || doc.id}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </aside>
+
+        {/* Right Pane: Chat */}
+        <main className="flex flex-col rounded-xl border border-slate-200 bg-white shadow-sm md:col-span-8">
+          <div className="border-b border-slate-200 px-5 py-3">
+            <h2 className="text-sm font-semibold text-slate-900">Chat with your documents</h2>
+          </div>
+
+          <div className="flex-1 space-y-4 overflow-y-auto p-5">
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex ${
+                  msg.role === "user" ? "justify-end" : "justify-start"
+                }`}
+              >
+                <div
+                  className={`max-w-[80%] rounded-xl px-4 py-2.5 text-sm whitespace-pre-wrap ${
+                    msg.role === "user"
+                      ? "bg-slate-900 text-white"
+                      : "bg-slate-100 text-slate-800"
+                  }`}
+                >
+                  {msg.content}
+                </div>
+              </div>
+            ))}
+            {asking && (
+              <div className="text-xs text-slate-500">Thinking...</div>
+            )}
+          </div>
+
+          <form
+            onSubmit={handleAsk}
+            className="flex gap-2 border-t border-slate-200 p-4"
+          >
+            <input
+              type="text"
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              placeholder="Ask a question about your documents..."
+              className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!question.trim() || asking}
+              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              Send
+            </button>
+          </form>
+        </main>
+      </div>
+    </div>
+  );
+}
