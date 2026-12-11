@@ -5,6 +5,7 @@ build/
 .next/
 out/
 coverage/
+venu/
 
 # Environment & secrets (NEVER commit real secrets)
 .env
