@@ -1,4 +1,4 @@
-import type { ExtractedPage } from "./textExtractor";
+import type { ExtractedBlock } from "./textExtractor";
 
 export interface DocumentChunk {
   chunkIndex: number;
@@ -34,8 +34,171 @@ function findChunkEnd(
   return target;
 }
 
+function addTextChunks(
+  block: ExtractedBlock,
+  chunkSize: number,
+  overlap: number,
+  chunks: DocumentChunk[],
+  activeSectionTitle: string | null
+): string | null {
+  const cleaned = block.content.replace(/\r\n/g, "\n").trim();
+  if (!cleaned) return activeSectionTitle;
+
+  const headings = Array.from(
+    cleaned.matchAll(/^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm),
+    (match) => ({
+      title: match[1].trim(),
+      offset: match.index ?? 0,
+    })
+  );
+  let headingIndex = 0;
+  let sectionTitle = activeSectionTitle;
+  let start = 0;
+
+  while (start < cleaned.length) {
+    while (
+      headingIndex < headings.length &&
+      headings[headingIndex].offset <= start
+    ) {
+      sectionTitle = headings[headingIndex].title;
+      headingIndex += 1;
+    }
+
+    const end = findChunkEnd(
+      cleaned,
+      start,
+      Math.min(start + chunkSize, cleaned.length),
+      chunkSize
+    );
+    const content = cleaned.slice(start, end).trim();
+    if (content) {
+      chunks.push({
+        chunkIndex: chunks.length,
+        content,
+        pageNumber: block.pageNumber,
+        sectionTitle,
+      });
+    }
+
+    if (end >= cleaned.length) break;
+    start = Math.max(start + 1, end - overlap);
+  }
+
+  return sectionTitle;
+}
+
+function isMarkdownTableRow(line: string): boolean {
+  return line.includes("|");
+}
+
+function isMarkdownTableSeparator(line: string): boolean {
+  const cells = line.trim().replace(/^\||\|$/g, "").split("|");
+  return (
+    cells.length > 1 &&
+    cells.every((cell) => /^:?-{3,}:?$/.test(cell.trim()))
+  );
+}
+
+function addTableChunks(
+  block: ExtractedBlock,
+  chunkSize: number,
+  chunks: DocumentChunk[],
+  sectionTitle: string | null
+): void {
+  const lines = block.content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length < 3) {
+    if (block.content.trim()) {
+      chunks.push({
+        chunkIndex: chunks.length,
+        content: block.content.trim(),
+        pageNumber: block.pageNumber,
+        sectionTitle,
+      });
+    }
+    return;
+  }
+
+  const header = lines.slice(0, 2);
+  let rows: string[] = [];
+
+  const flushRows = () => {
+    const content = [...header, ...rows].join("\n");
+    chunks.push({
+      chunkIndex: chunks.length,
+      content,
+      pageNumber: block.pageNumber,
+      sectionTitle,
+    });
+    rows = [];
+  };
+
+  for (const row of lines.slice(2)) {
+    const candidate = [...header, ...rows, row].join("\n");
+    if (rows.length > 0 && candidate.length > chunkSize) flushRows();
+    rows.push(row);
+  }
+  if (rows.length > 0) flushRows();
+}
+
+function addTextBlockChunks(
+  block: ExtractedBlock,
+  chunkSize: number,
+  overlap: number,
+  chunks: DocumentChunk[],
+  activeSectionTitle: string | null
+): string | null {
+  const lines = block.content.replace(/\r\n/g, "\n").split("\n");
+  let textLines: string[] = [];
+  let index = 0;
+  let sectionTitle = activeSectionTitle;
+
+  const flushText = () => {
+    if (textLines.length > 0) {
+      sectionTitle = addTextChunks(
+        { ...block, content: textLines.join("\n"), kind: "text" },
+        chunkSize,
+        overlap,
+        chunks,
+        sectionTitle
+      );
+      textLines = [];
+    }
+  };
+
+  while (index < lines.length) {
+    if (
+      isMarkdownTableRow(lines[index]) &&
+      lines[index + 1] &&
+      isMarkdownTableSeparator(lines[index + 1])
+    ) {
+      flushText();
+      const tableLines = [lines[index], lines[index + 1]];
+      index += 2;
+      while (index < lines.length && isMarkdownTableRow(lines[index])) {
+        tableLines.push(lines[index]);
+        index += 1;
+      }
+      addTableChunks(
+        { ...block, content: tableLines.join("\n"), kind: "table" },
+        chunkSize,
+        chunks,
+        sectionTitle
+      );
+      continue;
+    }
+
+    textLines.push(lines[index]);
+    index += 1;
+  }
+  flushText();
+  return sectionTitle;
+}
+
 export function chunkText(
-  pages: ExtractedPage[],
+  blocks: ExtractedBlock[],
   chunkSize = 700,
   overlap = 100
 ): DocumentChunk[] {
@@ -47,49 +210,25 @@ export function chunkText(
   }
 
   const chunks: DocumentChunk[] = [];
+  let pageNumber: number | null = null;
+  let sectionTitle: string | null = null;
 
-  for (const page of pages) {
-    const cleaned = page.content.replace(/\r\n/g, "\n").trim();
-    if (!cleaned) continue;
+  for (const block of blocks) {
+    if (block.pageNumber !== pageNumber) {
+      pageNumber = block.pageNumber;
+      sectionTitle = null;
+    }
 
-    const headings = Array.from(
-      cleaned.matchAll(/^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/gm),
-      (match) => ({
-        title: match[1].trim(),
-        offset: match.index ?? 0,
-      })
-    );
-    let headingIndex = 0;
-    let sectionTitle: string | null = null;
-    let start = 0;
-
-    while (start < cleaned.length) {
-      while (
-        headingIndex < headings.length &&
-        headings[headingIndex].offset <= start
-      ) {
-        sectionTitle = headings[headingIndex].title;
-        headingIndex += 1;
-      }
-
-      const end = findChunkEnd(
-        cleaned,
-        start,
-        Math.min(start + chunkSize, cleaned.length),
-        chunkSize
+    if (block.kind === "table") {
+      addTableChunks(block, chunkSize, chunks, sectionTitle);
+    } else {
+      sectionTitle = addTextBlockChunks(
+        block,
+        chunkSize,
+        overlap,
+        chunks,
+        sectionTitle
       );
-      const content = cleaned.slice(start, end).trim();
-      if (content) {
-        chunks.push({
-          chunkIndex: chunks.length,
-          content,
-          pageNumber: page.pageNumber,
-          sectionTitle,
-        });
-      }
-
-      if (end >= cleaned.length) break;
-      start = Math.max(start + 1, end - overlap);
     }
   }
 

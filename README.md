@@ -52,7 +52,9 @@ The database can also be managed separately with `npm run db:up` and
 The API supports authenticated document uploads and chat. Uploads are
 limited to 15 MB and `.txt`, `.md`, or `.pdf` files, deduplicated per user by
 SHA-256, and split into overlapping chunks near paragraph, sentence, or newline
-boundaries. Embeddings are requested in bounded batches. Retrieval combines
+boundaries. PDF.js extracts page-positioned text into page-numbered narrative
+and Markdown-table blocks; table chunking repeats headers when a table must be
+split. Embeddings are requested in bounded batches. Retrieval combines
 user-scoped vector and full-text search, with a cosine HNSW index. Chat responses
 stream over SSE and cite retrieved excerpts with clickable source previews.
 `MAX_VECTOR_DISTANCE` configures the cosine-distance cutoff (default `0.5`,
