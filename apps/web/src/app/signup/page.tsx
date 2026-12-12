@@ -32,9 +32,6 @@ export default function SignupPage() {
       if (data.token) {
         localStorage.setItem("docrag_token", data.token);
       }
-      if (data.user?.email) {
-        localStorage.setItem("docrag_email", data.user.email);
-      }
 
       router.push("/");
     } catch {

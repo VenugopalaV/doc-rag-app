@@ -2,9 +2,23 @@ import { Router, Request, Response } from "express";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { pool } from "../db/pool";
+import { AuthRequest, requireAuth } from "../middleware/auth";
 import { env } from "../config/env";
 
 const router = Router();
+
+router.get(
+  "/me",
+  requireAuth,
+  (req: AuthRequest, res: Response): void => {
+    if (!req.userId || !req.userEmail) {
+      res.status(401).json({ error: "User could not be verified" });
+      return;
+    }
+
+    res.json({ user: { id: req.userId, email: req.userEmail } });
+  }
+);
 
 function signToken(userId: number): string {
   return jwt.sign({ userId }, env.jwtSecret, { expiresIn: "7d" });

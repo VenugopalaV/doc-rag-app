@@ -71,9 +71,10 @@ citations, and auth/document/chat routes are not implemented yet.
 - No parser, embedding/generation provider integration, vector retrieval flow,
   or chat/document API routes yet.
 - No versioned database migrations or automated test suite yet.
-- Before adding document endpoints, enforce ownership using the verified
-  `req.userId` from auth middleware for document records, file paths, and vector
-  queries. Never trust a user ID supplied by the request body.
+- Authenticated document and chat operations scope queries to the verified
+  `req.userId`. A composite foreign key ensures every chunk has the same owner
+  as its parent document; schema initialization fails if existing data violates
+  that relationship. Never trust a user ID supplied by the request body.
 - Never commit `.env` or real provider credentials. `.env.example` contains
   placeholders only.
 

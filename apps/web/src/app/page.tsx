@@ -8,6 +8,7 @@ export default function HomePage() {
   const router = useRouter();
   const [token, setToken] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string>("");
+  const [authError, setAuthError] = useState<string | null>(null);
   const [docs, setDocs] = useState<DocumentItem[]>([]);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -25,14 +26,35 @@ export default function HomePage() {
 
   useEffect(() => {
     const savedToken = localStorage.getItem("docrag_token");
-    const savedEmail = localStorage.getItem("docrag_email") || "";
     if (!savedToken) {
       router.replace("/login");
       return;
     }
-    setToken(savedToken);
-    setUserEmail(savedEmail);
-    void fetchDocuments(savedToken);
+
+    async function initializeSession() {
+      try {
+        const res = await fetch("/api/auth/me", {
+          headers: { Authorization: `Bearer ${savedToken}` },
+        });
+        if (res.status === 401) {
+          handleLogout();
+          return;
+        }
+        if (!res.ok) {
+          throw new Error("Could not verify your account.");
+        }
+
+        const data = await res.json();
+        setUserEmail(data.user.email);
+        localStorage.removeItem("docrag_email");
+        setToken(savedToken);
+        void fetchDocuments(savedToken);
+      } catch {
+        setAuthError("Could not verify your account. Please sign in again.");
+      }
+    }
+
+    void initializeSession();
   }, [router]);
 
   async function fetchDocuments(authToken: string) {
@@ -153,7 +175,19 @@ export default function HomePage() {
   if (!token) {
     return (
       <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">
-        Loading...
+        {authError ? (
+          <div className="text-center">
+            <p>{authError}</p>
+            <button
+              onClick={handleLogout}
+              className="mt-3 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Return to sign in
+            </button>
+          </div>
+        ) : (
+          "Loading..."
+        )}
       </div>
     );
   }

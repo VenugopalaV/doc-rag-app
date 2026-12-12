@@ -25,8 +25,9 @@ router.post(
          FROM document_chunks dc
          JOIN documents d
            ON d.id = dc.document_id
-          AND d.user_id = dc.user_id
+          AND d.user_id = $1
          WHERE dc.user_id = $1
+           AND d.user_id = $1
          ORDER BY dc.embedding <=> $2::vector
          LIMIT 8`,
         [req.userId, vectorLiteral]
