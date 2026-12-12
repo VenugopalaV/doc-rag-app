@@ -2,7 +2,12 @@
 
 import { ChangeEvent, FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { ChatMessage, ChatSource, DocumentItem } from "@/lib/types";
+import type {
+  ChatMessage,
+  ChatSession,
+  ChatSource,
+  DocumentItem,
+} from "@/lib/types";
 
 export default function HomePage() {
   const router = useRouter();
@@ -21,6 +26,10 @@ export default function HomePage() {
       content: "Upload a document on the left, then ask a question about what's inside.",
     },
   ]);
+  const [chatSessions, setChatSessions] = useState<ChatSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
+  const [chatSessionError, setChatSessionError] = useState<string | null>(null);
+  const [loadingChatSession, setLoadingChatSession] = useState(false);
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
   const [selectedDocumentId, setSelectedDocumentId] = useState("all");
@@ -51,6 +60,7 @@ export default function HomePage() {
         localStorage.removeItem("docrag_email");
         setToken(savedToken);
         void fetchDocuments(savedToken);
+        void refreshChatSessions(savedToken, true);
       } catch {
         setAuthError("Could not verify your account. Please sign in again.");
       }
@@ -74,6 +84,130 @@ export default function HomePage() {
       }
     } catch {
       // Ignore transient network error on initial load before API is started
+    }
+  }
+
+  async function refreshChatSessions(
+    authToken: string,
+    selectLatest = false
+  ) {
+    try {
+      const res = await fetch("/api/chat/sessions", {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
+      if (!res.ok) throw new Error("Could not load saved chats.");
+
+      const data = (await res.json()) as { sessions: ChatSession[] };
+      setChatSessions(data.sessions);
+      setChatSessionError(null);
+      if (selectLatest && data.sessions.length > 0) {
+        await loadChatSession(authToken, data.sessions[0].id);
+      }
+    } catch {
+      setChatSessionError("Could not load saved chats.");
+    }
+  }
+
+  async function loadChatSession(authToken: string, sessionId: number) {
+    setLoadingChatSession(true);
+    setChatSessionError(null);
+    try {
+      const res = await fetch(`/api/chat/sessions/${sessionId}`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
+      const data = (await res.json()) as {
+        session: ChatSession;
+        messages: Array<{
+          id: number;
+          role: "user" | "assistant";
+          content: string;
+          sources?: ChatSource[];
+        }>;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Could not load this chat.");
+      }
+
+      setActiveSessionId(data.session.id);
+      setMessages(
+        data.messages.length
+          ? data.messages.map((message) => ({
+              id: String(message.id),
+              role: message.role,
+              content: message.content,
+              ...(message.sources?.length ? { sources: message.sources } : {}),
+            }))
+          : [
+              {
+                id: `welcome-${data.session.id}`,
+                role: "assistant",
+                content:
+                  "Upload a document on the left, then ask a question about what's inside.",
+              },
+            ]
+      );
+      setExpandedSourceId(null);
+    } catch (error) {
+      setChatSessionError(
+        error instanceof Error ? error.message : "Could not load this chat."
+      );
+    } finally {
+      setLoadingChatSession(false);
+    }
+  }
+
+  async function createChatSession(authToken: string): Promise<ChatSession> {
+    const res = await fetch("/api/chat/sessions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      session?: ChatSession;
+      error?: string;
+    };
+    const session = data.session;
+    if (!res.ok || !session) {
+      throw new Error(data.error || "Could not create a new chat.");
+    }
+
+    setChatSessions((previous) => [
+      session,
+      ...previous.filter((item) => item.id !== session.id),
+    ]);
+    setActiveSessionId(session.id);
+    setChatSessionError(null);
+    return session;
+  }
+
+  async function handleNewChat() {
+    if (!token || asking) return;
+    setLoadingChatSession(true);
+    try {
+      const session = await createChatSession(token);
+      setMessages([
+        {
+          id: `welcome-${session.id}`,
+          role: "assistant",
+          content:
+            "Upload a document on the left, then ask a question about what's inside.",
+        },
+      ]);
+      setExpandedSourceId(null);
+    } catch (error) {
+      setChatSessionError(
+        error instanceof Error ? error.message : "Could not create a new chat."
+      );
+    } finally {
+      setLoadingChatSession(false);
     }
   }
 
@@ -137,6 +271,12 @@ export default function HomePage() {
     setAsking(true);
 
     try {
+      let sessionId = activeSessionId;
+      if (sessionId === null) {
+        const session = await createChatSession(token);
+        sessionId = session.id;
+      }
+
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: {
@@ -149,6 +289,7 @@ export default function HomePage() {
             selectedDocumentId === "all"
               ? null
               : Number(selectedDocumentId),
+          sessionId,
         }),
       });
 
@@ -177,8 +318,10 @@ export default function HomePage() {
             content?: string;
             sources?: ChatSource[];
             error?: string;
+            sessionId?: number;
           };
           if (event.type === "sources" && Array.isArray(event.sources)) {
+            if (event.sessionId) setActiveSessionId(event.sessionId);
             setMessages((prev) =>
               prev.map((message) =>
                 message.id === assistantId
@@ -253,6 +396,7 @@ export default function HomePage() {
       );
     } finally {
       setAsking(false);
+      void refreshChatSessions(token);
     }
   }
 
@@ -352,24 +496,61 @@ export default function HomePage() {
         <main className="flex flex-col rounded-xl border border-slate-200 bg-white shadow-sm md:col-span-8">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
             <h2 className="text-sm font-semibold text-slate-900">Chat with your documents</h2>
-            <label className="flex items-center gap-2 text-xs text-slate-600">
-              Document
-              <select
-                value={selectedDocumentId}
-                onChange={(e) => setSelectedDocumentId(e.target.value)}
-                className="max-w-56 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700"
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => void handleNewChat()}
+                disabled={asking || loadingChatSession}
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
-                <option value="all">All documents</option>
-                {docs.map((doc) => (
-                  <option key={doc.id} value={doc.id}>
-                    {doc.fileName || doc.title}
+                New chat
+              </button>
+              <label className="flex items-center gap-2 text-xs text-slate-600">
+                Chat
+                <select
+                  aria-label="Saved chats"
+                  value={activeSessionId?.toString() || ""}
+                  disabled={asking || loadingChatSession}
+                  onChange={(e) => {
+                    const sessionId = Number(e.target.value);
+                    if (Number.isSafeInteger(sessionId) && sessionId > 0) {
+                      void loadChatSession(token, sessionId);
+                    }
+                  }}
+                  className="max-w-48 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700 disabled:opacity-50"
+                >
+                  <option value="" disabled>
+                    Select a saved chat
                   </option>
-                ))}
-              </select>
-            </label>
+                  {chatSessions.map((session) => (
+                    <option key={session.id} value={session.id}>
+                      {session.title || "New chat"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-600">
+                Document
+                <select
+                  value={selectedDocumentId}
+                  onChange={(e) => setSelectedDocumentId(e.target.value)}
+                  className="max-w-56 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700"
+                >
+                  <option value="all">All documents</option>
+                  {docs.map((doc) => (
+                    <option key={doc.id} value={doc.id}>
+                      {doc.fileName || doc.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto p-5">
+            {chatSessionError && (
+              <p className="text-xs text-red-600">{chatSessionError}</p>
+            )}
             {messages.map((msg) => (
               <div
                 key={msg.id}

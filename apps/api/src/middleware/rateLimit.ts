@@ -1,4 +1,4 @@
-import { NextFunction, Response } from "express";
+import { NextFunction, Request, Response } from "express";
 import { AuthRequest } from "./auth";
 
 interface RateLimitOptions {
@@ -17,24 +17,47 @@ export function createUserRateLimiter({
   maxRequests,
   message,
 }: RateLimitOptions) {
-  const windows = new Map<number, UserWindow>();
+  return createRateLimiter(
+    { windowMs, maxRequests, message },
+    (req) => {
+      const userId = (req as AuthRequest).userId;
+      return userId === undefined ? undefined : `user:${userId}`;
+    }
+  );
+}
 
+export function createIpRateLimiter({
+  windowMs,
+  maxRequests,
+  message,
+}: RateLimitOptions) {
+  return createRateLimiter(
+    { windowMs, maxRequests, message },
+    (req) => `ip:${req.ip || req.socket.remoteAddress || "unknown"}`
+  );
+}
+
+function createRateLimiter(
+  { windowMs, maxRequests, message }: RateLimitOptions,
+  getKey: (req: Request) => string | undefined
+) {
+  const windows = new Map<string, UserWindow>();
   return (
-    req: AuthRequest,
+    req: Request,
     res: Response,
     next: NextFunction
   ): void => {
-    const userId = req.userId;
-    if (userId === undefined) {
+    const key = getKey(req);
+    if (key === undefined) {
       res.status(401).json({ error: "Authentication is required" });
       return;
     }
 
     const now = Date.now();
-    let userWindow = windows.get(userId);
+    let userWindow = windows.get(key);
     if (!userWindow || userWindow.expiresAt <= now) {
       userWindow = { count: 0, expiresAt: now + windowMs };
-      windows.set(userId, userWindow);
+      windows.set(key, userWindow);
     }
 
     if (userWindow.count >= maxRequests) {
@@ -45,7 +68,9 @@ export function createUserRateLimiter({
       console.warn(
         JSON.stringify({
           event: "rate_limit.rejected",
-          userId,
+          requestId: res.getHeader("X-Request-Id"),
+          userId: (req as AuthRequest).userId ?? null,
+          scope: key.startsWith("ip:") ? "ip" : "user",
           retryAfterSeconds,
           status: 429,
         })
