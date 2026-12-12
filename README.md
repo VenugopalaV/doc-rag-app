@@ -55,8 +55,10 @@ SHA-256, and split into overlapping chunks near paragraph, sentence, or newline
 boundaries. Embeddings are requested in bounded batches. Retrieval combines
 user-scoped vector and full-text search, with a cosine HNSW index. Chat responses
 stream over SSE, include source snippets, and abstain when no chunks meet the
-cosine-distance threshold. Authenticated chat and document requests have
-per-user rate limits; these in-memory limits apply per API process.
+cosine-distance threshold. Saved chat sessions retain user/assistant turns and
+retrieved sources. Follow-up questions are rewritten from the last three turns
+before retrieval. Authenticated chat and document requests have per-user and
+per-IP rate limits; these in-memory limits apply per API process.
 
 ## Decisions and trade-offs
 
@@ -87,3 +89,13 @@ per-user rate limits; these in-memory limits apply per API process.
 npm run build
 npm run lint
 ```
+
+With the API, database, and model credentials running, verify auth rejection,
+cross-user isolation, upload/chunking, grounded follow-up retrieval, and saved
+chat history with:
+
+```sh
+npm --workspace=apps/api run smoke
+```
+
+The smoke test creates temporary users and removes their data when it finishes.

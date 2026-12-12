@@ -10,6 +10,12 @@ export interface DocumentItem {
   createdAt?: string;
 }
 
+export interface ChatSession {
+  id: number;
+  title: string;
+  updatedAt: string;
+}
+
 export interface ChatSource {
   documentId: number;
   filename: string;
@@ -18,6 +24,7 @@ export interface ChatSource {
   sectionTitle: string | null;
   snippet: string;
   score: number;
+  distance?: number;
 }
 
 export interface ChatMessage {

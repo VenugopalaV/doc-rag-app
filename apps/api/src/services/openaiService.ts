@@ -8,6 +8,28 @@ const openai = new OpenAI({
 export const ABSTENTION_ANSWER =
   "I couldn't find that in your uploaded documents.";
 
+export interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export class EmbeddingBatchError extends Error {
+  readonly code = "EMBEDDING_BATCH_FAILED";
+
+  constructor(
+    readonly batchNumber: number,
+    readonly chunkStart: number,
+    readonly chunkEnd: number,
+    cause: unknown
+  ) {
+    super(
+      `Embedding batch ${batchNumber} (chunks ${chunkStart}-${chunkEnd}) failed`,
+      { cause }
+    );
+    this.name = "EmbeddingBatchError";
+  }
+}
+
 function embeddingRequest(input: string | string[]) {
   const supportsCustomDimensions =
     env.embeddingModel.startsWith("text-embedding-3-") ||
@@ -60,17 +82,45 @@ export async function createEmbeddingsBatch(
         ...orderedData.map((item) => validateEmbeddingDimensions(item.embedding))
       );
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `Embedding batch ${Math.floor(start / batchSize) + 1} (chunks ${
-          start + 1
-        }-${start + batch.length}) failed: ${message}`,
-        { cause: error }
+      throw new EmbeddingBatchError(
+        Math.floor(start / batchSize) + 1,
+        start + 1,
+        start + batch.length,
+        error
       );
     }
   }
 
   return embeddings;
+}
+
+export async function rewriteSearchQuery(
+  question: string,
+  history: ChatTurn[]
+): Promise<string> {
+  if (history.length === 0) return question;
+
+  const formattedHistory = history
+    .map((turn) => `${turn.role}: ${turn.content}`)
+    .join("\n");
+  const response = await openai.chat.completions.create({
+    model: env.chatModel,
+    temperature: 0,
+    max_tokens: 120,
+    messages: [
+      {
+        role: "system",
+        content:
+          "Rewrite the latest user question as a standalone search query using only necessary context from the conversation. Resolve pronouns and references, preserve names and key terms, and do not answer the question. Return only the rewritten query.",
+      },
+      {
+        role: "user",
+        content: `Conversation history:\n${formattedHistory}\n\nLatest question: ${question}`,
+      },
+    ],
+  });
+
+  return response.choices[0]?.message?.content?.trim() || question;
 }
 
 export async function* streamChatAnswer(

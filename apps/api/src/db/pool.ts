@@ -62,6 +62,33 @@ export async function initDb(): Promise<void> {
   `);
 
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS chat_sessions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL DEFAULT 'New chat',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (id, user_id)
+    );
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id SERIAL PRIMARY KEY,
+      session_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+      content TEXT NOT NULL,
+      sources JSONB NOT NULL DEFAULT '[]'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      CONSTRAINT chat_messages_session_user_fk
+        FOREIGN KEY (session_id, user_id)
+        REFERENCES chat_sessions(id, user_id)
+        ON DELETE CASCADE
+    );
+  `);
+
+  await pool.query(`
     ALTER TABLE document_chunks
       ADD COLUMN IF NOT EXISTS page_number INTEGER,
       ADD COLUMN IF NOT EXISTS section_title TEXT;
@@ -95,6 +122,14 @@ export async function initDb(): Promise<void> {
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_chunks_user_document_id
     ON document_chunks(user_id, document_id);
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_updated
+    ON chat_sessions(user_id, updated_at DESC);
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_session_user_id
+    ON chat_messages(session_id, user_id, id);
   `);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_document_chunks_embedding_hnsw

@@ -1,19 +1,41 @@
 import { Router, Response } from "express";
+import { PoolClient } from "pg";
 import { pool } from "../db/pool";
 import { AuthRequest, requireAuth } from "../middleware/auth";
-import { createUserRateLimiter } from "../middleware/rateLimit";
+import {
+  createIpRateLimiter,
+  createUserRateLimiter,
+} from "../middleware/rateLimit";
 import {
   ABSTENTION_ANSWER,
+  ChatTurn,
   createEmbedding,
+  rewriteSearchQuery,
   streamChatAnswer,
 } from "../services/openaiService";
 
 const router = Router();
 const MAX_COSINE_DISTANCE = 0.5;
-const limitChatRequests = createUserRateLimiter({
+const RETRIEVAL_TOP_K = 5;
+const limitChatRequestsByUser = createUserRateLimiter({
   windowMs: 60_000,
   maxRequests: 10,
   message: "Too many chat requests. Please try again in a minute.",
+});
+const limitChatRequestsByIp = createIpRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 30,
+  message: "Too many chat requests from this network. Please try again shortly.",
+});
+const limitSessionRequestsByUser = createUserRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 120,
+  message: "Too many chat-session requests. Please try again shortly.",
+});
+const limitSessionRequestsByIp = createIpRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 300,
+  message: "Too many chat-session requests from this network. Please try again shortly.",
 });
 
 interface ChatMatch {
@@ -24,18 +46,291 @@ interface ChatMatch {
   sectionTitle: string | null;
   content: string;
   score: number;
+  distance: number;
 }
+
+interface ChatSession {
+  id: number;
+  title: string;
+  updatedAt: Date;
+}
+
+interface ChatHistoryRow extends ChatTurn {
+  id: number;
+}
+
+interface ChatMessageRow {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  sources: unknown;
+  createdAt: Date;
+}
+
+interface ChatRequestContext {
+  sessionId: number;
+  history: ChatTurn[];
+}
+
+function requestId(res: Response): string | null {
+  const value = res.getHeader("X-Request-Id");
+  return typeof value === "string" ? value : null;
+}
+
+function getErrorCode(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    return error.code;
+  }
+  return error instanceof Error ? error.name : "UNKNOWN";
+}
+
+async function createChatSession(userId: number): Promise<ChatSession> {
+  const result = await pool.query<ChatSession>(
+    `INSERT INTO chat_sessions (user_id)
+     VALUES ($1)
+     RETURNING id, title, updated_at AS "updatedAt"`,
+    [userId]
+  );
+  return result.rows[0];
+}
+
+async function saveUserTurn(
+  userId: number,
+  question: string,
+  requestedSessionId: number | null
+): Promise<ChatRequestContext | null> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    let session: ChatSession | undefined;
+    if (requestedSessionId === null) {
+      const created = await client.query<ChatSession>(
+        `INSERT INTO chat_sessions (user_id, title)
+         VALUES ($1, LEFT($2, 100))
+         RETURNING id, title, updated_at AS "updatedAt"`,
+        [userId, question]
+      );
+      session = created.rows[0];
+    } else {
+      const existing = await client.query<ChatSession>(
+        `SELECT id, title, updated_at AS "updatedAt"
+         FROM chat_sessions
+         WHERE id = $1 AND user_id = $2
+         FOR UPDATE`,
+        [requestedSessionId, userId]
+      );
+      session = existing.rows[0];
+      if (!session) {
+        await client.query("ROLLBACK");
+        return null;
+      }
+    }
+
+    const previousTurns = await client.query<ChatHistoryRow>(
+      `SELECT id, role, content
+       FROM chat_messages
+       WHERE session_id = $1 AND user_id = $2
+       ORDER BY id DESC
+       LIMIT 6`,
+      [session.id, userId]
+    );
+    const history = previousTurns.rows.reverse().map(({ role, content }) => ({
+      role,
+      content,
+    }));
+
+    await client.query(
+      `INSERT INTO chat_messages (session_id, user_id, role, content)
+       VALUES ($1, $2, 'user', $3)`,
+      [session.id, userId, question]
+    );
+    await client.query(
+      `UPDATE chat_sessions
+       SET title = CASE WHEN title = 'New chat' THEN LEFT($3, 100) ELSE title END,
+           updated_at = NOW()
+       WHERE id = $1 AND user_id = $2
+      `,
+      [session.id, userId, question]
+    );
+    await client.query("COMMIT");
+
+    return {
+      sessionId: session.id,
+      history,
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function saveAssistantTurn(
+  userId: number,
+  sessionId: number,
+  content: string,
+  sources: unknown[]
+): Promise<void> {
+  const client: PoolClient = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      `INSERT INTO chat_messages (session_id, user_id, role, content, sources)
+       VALUES ($1, $2, 'assistant', $3, $4::jsonb)`,
+      [sessionId, userId, content, JSON.stringify(sources)]
+    );
+    await client.query(
+      `UPDATE chat_sessions
+       SET updated_at = NOW()
+       WHERE id = $1 AND user_id = $2`,
+      [sessionId, userId]
+    );
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+router.get(
+  "/sessions",
+  limitSessionRequestsByIp,
+  requireAuth,
+  limitSessionRequestsByUser,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const result = await pool.query<ChatSession>(
+        `SELECT id, title, updated_at AS "updatedAt"
+         FROM chat_sessions
+         WHERE user_id = $1
+         ORDER BY updated_at DESC
+         LIMIT 100`,
+        [req.userId]
+      );
+      res.json({ sessions: result.rows });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "chat.sessions.list",
+          requestId: requestId(res),
+          userId: req.userId,
+          status: "error",
+          errorCode: getErrorCode(error),
+        })
+      );
+      res.status(500).json({ error: "Failed to fetch chat sessions" });
+    }
+  }
+);
+
+router.post(
+  "/sessions",
+  limitSessionRequestsByIp,
+  requireAuth,
+  limitSessionRequestsByUser,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    try {
+      const userId = req.userId;
+      if (userId === undefined) {
+        res.status(401).json({ error: "Authentication is required" });
+        return;
+      }
+      const session = await createChatSession(userId);
+      console.info(
+        JSON.stringify({
+          event: "chat.session.create",
+          requestId: requestId(res),
+          userId: req.userId,
+          sessionId: session.id,
+          status: "success",
+        })
+      );
+      res.status(201).json({ session });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "chat.session.create",
+          requestId: requestId(res),
+          userId: req.userId,
+          status: "error",
+          errorCode: getErrorCode(error),
+        })
+      );
+      res.status(500).json({ error: "Failed to create chat session" });
+    }
+  }
+);
+
+router.get(
+  "/sessions/:sessionId",
+  limitSessionRequestsByIp,
+  requireAuth,
+  limitSessionRequestsByUser,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    const sessionId = Number(req.params.sessionId);
+    if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
+      res.status(400).json({ error: "Invalid chat session ID" });
+      return;
+    }
+
+    try {
+      const sessionResult = await pool.query<ChatSession>(
+        `SELECT id, title, updated_at AS "updatedAt"
+         FROM chat_sessions
+         WHERE id = $1 AND user_id = $2`,
+        [sessionId, req.userId]
+      );
+      const session = sessionResult.rows[0];
+      if (!session) {
+        res.status(404).json({ error: "Chat session not found" });
+        return;
+      }
+
+      const messageResult = await pool.query<ChatMessageRow>(
+        `SELECT id, role, content, sources, created_at AS "createdAt"
+         FROM chat_messages
+         WHERE session_id = $1 AND user_id = $2
+         ORDER BY id ASC`,
+        [sessionId, req.userId]
+      );
+      res.json({ session, messages: messageResult.rows });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "chat.session.read",
+          requestId: requestId(res),
+          userId: req.userId,
+          sessionId,
+          status: "error",
+          errorCode: getErrorCode(error),
+        })
+      );
+      res.status(500).json({ error: "Failed to fetch chat session" });
+    }
+  }
+);
 
 router.post(
   "/",
+  limitChatRequestsByIp,
   requireAuth,
-  limitChatRequests,
+  limitChatRequestsByUser,
   async (req: AuthRequest, res: Response): Promise<void> => {
     const body = (req.body && typeof req.body === "object"
       ? req.body
       : {}) as {
       question?: unknown;
       documentId?: unknown;
+      sessionId?: unknown;
     };
     if (typeof body.question !== "string" || !body.question.trim()) {
       res.status(400).json({ error: "Question is required" });
@@ -55,14 +350,42 @@ router.post(
       documentId = body.documentId;
     }
 
+    let requestedSessionId: number | null = null;
+    if (body.sessionId !== undefined && body.sessionId !== null) {
+      if (
+        typeof body.sessionId !== "number" ||
+        !Number.isSafeInteger(body.sessionId) ||
+        body.sessionId < 1
+      ) {
+        res.status(400).json({ error: "Invalid chat session ID" });
+        return;
+      }
+      requestedSessionId = body.sessionId;
+    }
+
+    const userId = req.userId;
+    if (userId === undefined) {
+      res.status(401).json({ error: "Authentication is required" });
+      return;
+    }
+
     const question = body.question.trim();
     const requestStartedAt = Date.now();
     let retrievalMs: number | null = null;
+    let rewriteLatencyMs: number | null = null;
+    let llmLatencyMs: number | null = null;
     let promptTokens: number | null = null;
     let completionTokens: number | null = null;
     let retrievedChunkCount = 0;
+    let cosineDistances: Array<{
+      documentId: number;
+      chunkIndex: number;
+      distance: number;
+    }> = [];
+    let retrievalCandidateCount = 0;
     let retrievalCompleted = false;
     let responseStarted = false;
+    let activeSessionId: number | null = null;
 
     const getTokenStatus = (): string => {
       if (!retrievalCompleted) return "unavailable";
@@ -77,10 +400,29 @@ router.post(
     };
 
     try {
-      const qEmbedding = await createEmbedding(question);
+      const context = await saveUserTurn(
+        userId,
+        question,
+        requestedSessionId
+      );
+      if (!context) {
+        res.status(404).json({ error: "Chat session not found" });
+        return;
+      }
+      activeSessionId = context.sessionId;
+
+      const rewriteStartedAt = Date.now();
+      const retrievalQuery = await rewriteSearchQuery(question, context.history);
+      rewriteLatencyMs = Date.now() - rewriteStartedAt;
+      const qEmbedding = await createEmbedding(retrievalQuery);
       const vectorLiteral = `[${qEmbedding.join(",")}]`;
 
-      const matches = await pool.query<ChatMatch>(
+      const matches = await (async () => {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          await client.query("SET LOCAL hnsw.ef_search = 80");
+          const result = await client.query<ChatMatch>(
         `WITH scoped_chunks AS NOT MATERIALIZED (
            SELECT dc.id, dc.document_id, d.file_name, dc.chunk_index,
                   dc.page_number, dc.section_title, dc.content, dc.embedding
@@ -152,24 +494,41 @@ router.post(
                 page_number AS "pageNumber",
                 section_title AS "sectionTitle",
                 content,
-                score
+                score,
+                distance
          FROM fused_chunks
-         WHERE distance <= $5
-         ORDER BY score DESC, distance ASC
-         LIMIT 8`,
-        [
-          req.userId,
-          question,
-          vectorLiteral,
-          documentId,
-          MAX_COSINE_DISTANCE,
-        ]
-      );
+         WHERE distance IS NOT NULL
+         ORDER BY score DESC, distance ASC`,
+            [
+              userId,
+              retrievalQuery,
+              vectorLiteral,
+              documentId,
+            ]
+          );
+          await client.query("COMMIT");
+          return result;
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        } finally {
+          client.release();
+        }
+      })();
       retrievalMs = Date.now() - requestStartedAt;
-      retrievedChunkCount = matches.rows.length;
+      const retrievedMatches = matches.rows
+        .filter((match) => match.distance <= MAX_COSINE_DISTANCE)
+        .slice(0, RETRIEVAL_TOP_K);
+      retrievalCandidateCount = matches.rows.length;
+      retrievedChunkCount = retrievedMatches.length;
       retrievalCompleted = true;
+      cosineDistances = matches.rows.slice(0, 20).map((match) => ({
+        documentId: match.documentId,
+        chunkIndex: match.chunkIndex,
+        distance: match.distance,
+      }));
 
-      const sources = matches.rows.map((match) => ({
+      const sources = retrievedMatches.map((match) => ({
         documentId: match.documentId,
         filename: match.fileName,
         chunkIndex: match.chunkIndex,
@@ -180,6 +539,7 @@ router.post(
             ? `${match.content.slice(0, 240).trimEnd()}...`
             : match.content,
         score: match.score,
+        distance: match.distance,
       }));
 
       res.status(200).set({
@@ -190,13 +550,18 @@ router.post(
       });
       responseStarted = true;
       res.flushHeaders();
-      sendEvent({ type: "sources", sources });
+      sendEvent({
+        type: "sources",
+        sessionId: activeSessionId,
+        sources,
+      });
 
-      if (matches.rows.length === 0) {
-        sendEvent({ type: "token", content: ABSTENTION_ANSWER });
-        sendEvent({ type: "done" });
+      let answer = "";
+      if (retrievedMatches.length === 0) {
+        answer = ABSTENTION_ANSWER;
+        sendEvent({ type: "token", content: answer });
       } else {
-        const contextChunks = matches.rows.map((match, index) => {
+        const contextChunks = retrievedMatches.map((match, index) => {
           const locator = match.pageNumber
             ? `page ${match.pageNumber}`
             : match.sectionTitle || `chunk ${match.chunkIndex + 1}`;
@@ -205,33 +570,66 @@ router.post(
           }\n${match.content}`;
         });
         let receivedToken = false;
+        const llmStartedAt = Date.now();
 
         for await (const update of streamChatAnswer(question, contextChunks)) {
           if (res.destroyed) break;
           if (update.type === "token") {
             receivedToken = true;
+            answer += update.content;
             sendEvent(update);
           } else {
             promptTokens = update.promptTokens;
             completionTokens = update.completionTokens;
           }
         }
+        llmLatencyMs = Date.now() - llmStartedAt;
 
-        if (!res.destroyed) {
-          if (!receivedToken) {
-            sendEvent({ type: "token", content: ABSTENTION_ANSWER });
-          }
-          sendEvent({ type: "done" });
+        if (res.destroyed) {
+          console.info(
+            JSON.stringify({
+              event: "chat.request",
+              requestId: requestId(res),
+              userId,
+              documentId,
+              sessionId: activeSessionId,
+              retrievedChunkCount,
+              retrievalCandidateCount,
+              cosineDistances,
+              cosineDistanceThreshold: MAX_COSINE_DISTANCE,
+              retrievalTopK: RETRIEVAL_TOP_K,
+              retrievalMs,
+              rewriteLatencyMs,
+              llmLatencyMs,
+              durationMs: Date.now() - requestStartedAt,
+              status: "disconnected",
+            })
+          );
+          return;
+        }
+        if (!receivedToken) {
+          answer = ABSTENTION_ANSWER;
+          sendEvent({ type: "token", content: answer });
         }
       }
 
+      await saveAssistantTurn(userId, activeSessionId, answer, sources);
+      sendEvent({ type: "done" });
       console.info(
         JSON.stringify({
           event: "chat.request",
-          userId: req.userId,
+          requestId: requestId(res),
+          userId,
           documentId,
+          sessionId: activeSessionId,
           retrievedChunkCount,
+          retrievalCandidateCount,
+          cosineDistances,
+          cosineDistanceThreshold: MAX_COSINE_DISTANCE,
+          retrievalTopK: RETRIEVAL_TOP_K,
           retrievalMs,
+          rewriteLatencyMs,
+          llmLatencyMs,
           durationMs: Date.now() - requestStartedAt,
           tokenStatus: getTokenStatus(),
           promptTokens,
@@ -244,16 +642,24 @@ router.post(
       console.error(
         JSON.stringify({
           event: "chat.request",
-          userId: req.userId,
+          requestId: requestId(res),
+          userId,
           documentId,
+          sessionId: activeSessionId,
           retrievedChunkCount,
+          retrievalCandidateCount,
+          cosineDistances,
+          cosineDistanceThreshold: MAX_COSINE_DISTANCE,
+          retrievalTopK: RETRIEVAL_TOP_K,
           retrievalMs,
+          rewriteLatencyMs,
+          llmLatencyMs,
           durationMs: Date.now() - requestStartedAt,
           tokenStatus: getTokenStatus(),
           promptTokens,
           completionTokens,
           status: "error",
-          error: err instanceof Error ? err.message : String(err),
+          errorCode: getErrorCode(err),
         })
       );
       if (responseStarted) {

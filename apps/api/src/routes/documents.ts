@@ -3,26 +3,42 @@ import { createHash } from "crypto";
 import multer from "multer";
 import { pool } from "../db/pool";
 import { AuthRequest, requireAuth } from "../middleware/auth";
-import { createUserRateLimiter } from "../middleware/rateLimit";
+import {
+  createIpRateLimiter,
+  createUserRateLimiter,
+} from "../middleware/rateLimit";
 import {
   extractTextFromFile,
   PdfExtractionError,
 } from "../services/textExtractor";
 import { chunkText } from "../services/chunker";
-import { createEmbeddingsBatch } from "../services/openaiService";
+import {
+  createEmbeddingsBatch,
+  EmbeddingBatchError,
+} from "../services/openaiService";
 
 const router = Router();
 const MAX_FILE_SIZE = 15 * 1024 * 1024;
 const MAX_FILE_SIZE_MB = MAX_FILE_SIZE / (1024 * 1024);
-const limitDocumentList = createUserRateLimiter({
+const limitDocumentListByUser = createUserRateLimiter({
   windowMs: 60_000,
   maxRequests: 60,
   message: "Too many document requests. Please try again shortly.",
 });
-const limitDocumentUploads = createUserRateLimiter({
+const limitDocumentListByIp = createIpRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 120,
+  message: "Too many document requests from this network. Please try again shortly.",
+});
+const limitDocumentUploadsByUser = createUserRateLimiter({
   windowMs: 60_000,
   maxRequests: 5,
   message: "Upload limit reached. Please try again in a minute.",
+});
+const limitDocumentUploadsByIp = createIpRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 15,
+  message: "Too many uploads from this network. Please try again shortly.",
 });
 
 class UnsupportedFileTypeError extends Error {
@@ -73,6 +89,33 @@ interface UploadedDocument {
   createdAt: Date;
 }
 
+function getRequestId(res: Response): string | null {
+  const value = res.getHeader("X-Request-Id");
+  return typeof value === "string" ? value : null;
+}
+
+function getErrorCode(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    return error.code;
+  }
+  return error instanceof Error ? error.name : "UNKNOWN";
+}
+
+function getEmbeddingBatchContext(error: unknown) {
+  return error instanceof EmbeddingBatchError
+    ? {
+        batchNumber: error.batchNumber,
+        chunkStart: error.chunkStart,
+        chunkEnd: error.chunkEnd,
+      }
+    : undefined;
+}
+
 function handleSingleFileUpload(
   req: AuthRequest,
   res: Response,
@@ -86,11 +129,12 @@ function handleSingleFileUpload(
     console.warn(
       JSON.stringify({
         event: "document.upload",
+        requestId: getRequestId(res),
         userId: req.userId,
         documentId: null,
         chunkCount: 0,
         status: "rejected",
-        error: error instanceof Error ? error.message : String(error),
+        errorCode: getErrorCode(error),
       })
     );
     if (error instanceof multer.MulterError) {
@@ -124,8 +168,9 @@ function isDuplicateContentHashError(error: unknown): boolean {
 
 router.get(
   "/",
+  limitDocumentListByIp,
   requireAuth,
-  limitDocumentList,
+  limitDocumentListByUser,
   async (req: AuthRequest, res: Response): Promise<void> => {
     try {
       const result = await pool.query(
@@ -137,7 +182,15 @@ router.get(
       );
       res.json({ documents: result.rows });
     } catch (err) {
-      console.error("List documents error:", err);
+      console.error(
+        JSON.stringify({
+          event: "document.list",
+          requestId: getRequestId(res),
+          userId: req.userId,
+          status: "error",
+          errorCode: getErrorCode(err),
+        })
+      );
       res.status(500).json({ error: "Failed to fetch documents" });
     }
   }
@@ -145,8 +198,9 @@ router.get(
 
 router.post(
   "/",
+  limitDocumentUploadsByIp,
   requireAuth,
-  limitDocumentUploads,
+  limitDocumentUploadsByUser,
   handleSingleFileUpload,
   async (req: AuthRequest, res: Response): Promise<void> => {
     const file = req.file;
@@ -154,6 +208,7 @@ router.post(
       console.warn(
         JSON.stringify({
           event: "document.upload",
+          requestId: getRequestId(res),
           userId: req.userId,
           documentId: null,
           chunkCount: 0,
@@ -162,6 +217,22 @@ router.post(
         })
       );
       res.status(400).json({ error: "No file uploaded" });
+      return;
+    }
+
+    if (file.buffer.length === 0) {
+      console.warn(
+        JSON.stringify({
+          event: "document.upload",
+          requestId: getRequestId(res),
+          userId: req.userId,
+          documentId: null,
+          chunkCount: 0,
+          status: "rejected",
+          errorCode: "EMPTY_FILE",
+        })
+      );
+      res.status(400).json({ error: "The uploaded file is empty." });
       return;
     }
 
@@ -180,6 +251,7 @@ router.post(
         console.info(
           JSON.stringify({
             event: "document.upload",
+            requestId: getRequestId(res),
             userId: req.userId,
             documentId: duplicate.rows[0].id,
             chunkCount: 0,
@@ -250,6 +322,7 @@ router.post(
       console.info(
         JSON.stringify({
           event: "document.upload",
+          requestId: getRequestId(res),
           userId: req.userId,
           documentId: doc.id,
           chunkCount,
@@ -265,11 +338,12 @@ router.post(
         console.error(
           JSON.stringify({
             event: "document.upload",
+            requestId: getRequestId(res),
             userId: req.userId,
             documentId,
             chunkCount,
             status: "error",
-            error: err.message,
+            errorCode: getErrorCode(err),
           })
         );
         res.status(400).json({ error: err.message });
@@ -279,6 +353,7 @@ router.post(
         console.info(
           JSON.stringify({
             event: "document.upload",
+            requestId: getRequestId(res),
             userId: req.userId,
             documentId,
             chunkCount,
@@ -291,11 +366,13 @@ router.post(
       console.error(
         JSON.stringify({
           event: "document.upload",
+          requestId: getRequestId(res),
           userId: req.userId,
           documentId,
           chunkCount,
           status: "error",
-          error: err instanceof Error ? err.message : String(err),
+          errorCode: getErrorCode(err),
+          embeddingBatch: getEmbeddingBatchContext(err),
         })
       );
       res.status(500).json({ error: "Failed to process and index document" });

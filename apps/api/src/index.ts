@@ -2,12 +2,14 @@ import express from "express";
 import cors from "cors";
 import { env } from "./config/env";
 import { initDb } from "./db/pool";
+import { assignRequestId } from "./middleware/requestId";
 import authRoutes from "./routes/auth";
 import documentRoutes from "./routes/documents";
 import chatRoutes from "./routes/chat";
 
 const app = express();
 
+app.use(assignRequestId);
 app.use(cors({ origin: env.frontendUrl, credentials: true }));
 app.use(express.json());
 
