@@ -6,10 +6,14 @@ const openai = new OpenAI({
 });
 
 function embeddingRequest(input: string | string[]) {
+  const supportsCustomDimensions =
+    env.embeddingModel.startsWith("text-embedding-3-") ||
+    env.embeddingModel.startsWith("gemini-embedding-");
+
   return {
     model: env.embeddingModel,
     input,
-    ...(env.embeddingModel.startsWith("text-embedding-3-")
+    ...(supportsCustomDimensions
       ? { dimensions: EMBEDDING_DIMENSIONS }
       : {}),
   };
