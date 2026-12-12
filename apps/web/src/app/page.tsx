@@ -511,9 +511,9 @@ export default function HomePage() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col md:h-dvh md:min-h-0 md:overflow-hidden">
       {/* Top Bar */}
-      <header className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-3">
+      <header className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-6 py-3">
         <div className="flex items-center gap-3">
           <span className="text-base font-semibold text-slate-900">DocRAG</span>
           <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -532,9 +532,9 @@ export default function HomePage() {
       </header>
 
       {/* Main Split Workspace */}
-      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-6 p-6 md:grid-cols-12">
+      <div className="mx-auto grid w-full max-w-6xl flex-1 grid-cols-1 gap-6 p-6 md:min-h-0 md:grid-cols-12">
         {/* Left Sidebar: Upload & Documents */}
-        <aside className="space-y-6 md:col-span-4">
+        <aside className="space-y-6 md:col-span-4 md:min-h-0 md:overflow-y-auto">
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">Upload Document</h2>
             <form onSubmit={handleUpload} className="mt-3 space-y-3">
@@ -630,7 +630,7 @@ export default function HomePage() {
         </aside>
 
         {/* Right Pane: Chat */}
-        <main className="flex flex-col rounded-xl border border-slate-200 bg-white shadow-sm md:col-span-8">
+        <main className="flex min-h-[60vh] flex-col rounded-xl border border-slate-200 bg-white shadow-sm md:col-span-8 md:min-h-0">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
             <h2 className="text-sm font-semibold text-slate-900">Chat with your documents</h2>
             <div className="flex flex-wrap items-center gap-3">
@@ -684,7 +684,7 @@ export default function HomePage() {
             </div>
           </div>
 
-          <div className="flex-1 space-y-4 overflow-y-auto p-5">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
             {chatSessionError && (
               <p className="text-xs text-red-600">{chatSessionError}</p>
             )}
@@ -758,7 +758,7 @@ export default function HomePage() {
 
           <form
             onSubmit={handleAsk}
-            className="flex gap-2 border-t border-slate-200 p-4"
+            className="flex shrink-0 gap-2 border-t border-slate-200 p-4"
           >
             <input
               type="text"
