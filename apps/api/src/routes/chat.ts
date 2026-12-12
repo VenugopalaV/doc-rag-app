@@ -19,17 +19,22 @@ router.post(
       const qEmbedding = await createEmbedding(question.trim());
       const vectorLiteral = `[${qEmbedding.join(",")}]`;
 
-      // Milestone 0 baseline: top 5 similar chunks for this user
+      // Retrieve relevant chunks only from this user's documents.
       const matches = await pool.query(
-        `SELECT content
-         FROM document_chunks
-         WHERE user_id = $1
-         ORDER BY embedding <=> $2::vector
-         LIMIT 5`,
+        `SELECT dc.content, d.title, d.file_name AS "fileName"
+         FROM document_chunks dc
+         JOIN documents d
+           ON d.id = dc.document_id
+          AND d.user_id = dc.user_id
+         WHERE dc.user_id = $1
+         ORDER BY dc.embedding <=> $2::vector
+         LIMIT 8`,
         [req.userId, vectorLiteral]
       );
 
-      const contextChunks = matches.rows.map((r) => r.content as string);
+      const contextChunks = matches.rows.map(
+        (row) => `Source: ${row.title || row.fileName}\n${row.content as string}`
+      );
       const answer = await generateChatAnswer(question.trim(), contextChunks);
 
       res.json({ answer });

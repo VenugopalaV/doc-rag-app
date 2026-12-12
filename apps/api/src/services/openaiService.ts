@@ -1,25 +1,40 @@
 import OpenAI from "openai";
-import { env } from "../config/env";
+import { EMBEDDING_DIMENSIONS, env } from "../config/env";
 
 const openai = new OpenAI({
   apiKey: env.openaiApiKey,
 });
 
-export async function createEmbedding(text: string): Promise<number[]> {
-  const response = await openai.embeddings.create({
+function embeddingRequest(input: string | string[]) {
+  return {
     model: env.embeddingModel,
-    input: text,
-  });
-  return response.data[0].embedding;
+    input,
+    ...(env.embeddingModel.startsWith("text-embedding-3-")
+      ? { dimensions: EMBEDDING_DIMENSIONS }
+      : {}),
+  };
+}
+
+function validateEmbeddingDimensions(embedding: number[]): number[] {
+  if (embedding.length !== EMBEDDING_DIMENSIONS) {
+    throw new Error(
+      `Embedding model returned ${embedding.length} dimensions; expected ${EMBEDDING_DIMENSIONS}`
+    );
+  }
+  return embedding;
+}
+
+export async function createEmbedding(text: string): Promise<number[]> {
+  const response = await openai.embeddings.create(embeddingRequest(text));
+  return validateEmbeddingDimensions(response.data[0].embedding);
 }
 
 export async function createEmbeddingsBatch(texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
-  const response = await openai.embeddings.create({
-    model: env.embeddingModel,
-    input: texts,
-  });
-  return response.data.map((item) => item.embedding);
+  const response = await openai.embeddings.create(embeddingRequest(texts));
+  return response.data.map((item) =>
+    validateEmbeddingDimensions(item.embedding)
+  );
 }
 
 export async function generateChatAnswer(
@@ -38,7 +53,7 @@ export async function generateChatAnswer(
       {
         role: "system",
         content:
-          "You answer questions using the provided document excerpts. Keep answers clear and concise.",
+          "Answer using only the provided document excerpts. Give a detailed, direct answer when the excerpts support it, and identify the source document when useful. If the excerpts do not contain the requested information, say so plainly instead of guessing.",
       },
       {
         role: "user",

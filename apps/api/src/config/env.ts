@@ -1,6 +1,8 @@
 import dotenv from "dotenv";
 import path from "path";
 
+export const EMBEDDING_DIMENSIONS = 1536;
+
 dotenv.config({ path: path.resolve(__dirname, "../../../../.env") });
 dotenv.config();
 

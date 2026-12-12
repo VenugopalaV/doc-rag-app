@@ -4,8 +4,6 @@ import { ChangeEvent, FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { ChatMessage, DocumentItem } from "@/lib/types";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
-
 export default function HomePage() {
   const router = useRouter();
   const [token, setToken] = useState<string | null>(null);
@@ -39,7 +37,7 @@ export default function HomePage() {
 
   async function fetchDocuments(authToken: string) {
     try {
-      const res = await fetch(`${API_URL}/api/documents`, {
+      const res = await fetch("/api/documents", {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (res.status === 401) {
@@ -72,7 +70,7 @@ export default function HomePage() {
       const formData = new FormData();
       formData.append("file", selectedFile);
 
-      const res = await fetch(`${API_URL}/api/documents`, {
+      const res = await fetch("/api/documents", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: formData,
@@ -110,7 +108,7 @@ export default function HomePage() {
     setAsking(true);
 
     try {
-      const res = await fetch(`${API_URL}/api/chat`, {
+      const res = await fetch("/api/chat", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

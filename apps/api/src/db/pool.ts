@@ -1,11 +1,10 @@
 import { Pool } from "pg";
-import { env } from "../config/env";
+import { EMBEDDING_DIMENSIONS, env } from "../config/env";
 
 export const pool = new Pool({
   connectionString: env.databaseUrl,
 });
 
-// text-embedding-3-small outputs 1536 dimensions
 export async function initDb(): Promise<void> {
   await pool.query(`CREATE EXTENSION IF NOT EXISTS vector;`);
 
@@ -35,7 +34,7 @@ export async function initDb(): Promise<void> {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       chunk_index INTEGER NOT NULL,
       content TEXT NOT NULL,
-      embedding vector(1536),
+      embedding vector(${EMBEDDING_DIMENSIONS}),
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
   `);

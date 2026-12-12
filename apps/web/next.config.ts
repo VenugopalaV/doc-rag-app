@@ -1,8 +1,16 @@
 import type { NextConfig } from "next";
 
+const apiInternalUrl = (process.env.API_INTERNAL_URL || "http://localhost:4000")
+  .replace(/\/+$/, "");
+
 const nextConfig: NextConfig = {
-  env: {
-    NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000",
+  async rewrites() {
+    return [
+      {
+        source: "/api/:path*",
+        destination: `${apiInternalUrl}/api/:path*`,
+      },
+    ];
   },
 };
 

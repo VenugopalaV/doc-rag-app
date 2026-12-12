@@ -12,6 +12,13 @@ const upload = multer({
   limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB
 });
 
+interface UploadedDocument {
+  id: number;
+  title: string;
+  fileName: string;
+  createdAt: Date;
+}
+
 router.get(
   "/",
   requireAuth,
@@ -59,22 +66,33 @@ router.post(
       }
 
       const embeddings = await createEmbeddingsBatch(chunks);
+      const client = await pool.connect();
 
-      const docInsert = await pool.query(
-        `INSERT INTO documents (user_id, title, file_name)
-         VALUES ($1, $2, $3)
-         RETURNING id, title, file_name AS "fileName", created_at AS "createdAt"`,
-        [req.userId, file.originalname, file.originalname]
-      );
-      const doc = docInsert.rows[0];
-
-      for (let i = 0; i < chunks.length; i++) {
-        const vectorLiteral = `[${embeddings[i].join(",")}]`;
-        await pool.query(
-          `INSERT INTO document_chunks (document_id, user_id, chunk_index, content, embedding)
-           VALUES ($1, $2, $3, $4, $5::vector)`,
-          [doc.id, req.userId, i, chunks[i], vectorLiteral]
+      let doc: UploadedDocument;
+      try {
+        await client.query("BEGIN");
+        const docInsert = await client.query<UploadedDocument>(
+          `INSERT INTO documents (user_id, title, file_name)
+           VALUES ($1, $2, $3)
+           RETURNING id, title, file_name AS "fileName", created_at AS "createdAt"`,
+          [req.userId, file.originalname, file.originalname]
         );
+        doc = docInsert.rows[0];
+
+        for (let i = 0; i < chunks.length; i++) {
+          const vectorLiteral = `[${embeddings[i].join(",")}]`;
+          await client.query(
+            `INSERT INTO document_chunks (document_id, user_id, chunk_index, content, embedding)
+             VALUES ($1, $2, $3, $4, $5::vector)`,
+            [doc.id, req.userId, i, chunks[i], vectorLiteral]
+          );
+        }
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
       }
 
       res.status(201).json({
