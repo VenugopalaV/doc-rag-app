@@ -90,6 +90,39 @@ function getErrorCode(error: unknown): string {
   return error instanceof Error ? error.name : "UNKNOWN";
 }
 
+function getErrorContext(error: unknown): {
+  errorName?: string;
+  errorCode?: string;
+  providerStatus?: number;
+  providerType?: string;
+  causeName?: string;
+} {
+  const context: {
+    errorName?: string;
+    errorCode?: string;
+    providerStatus?: number;
+    providerType?: string;
+    causeName?: string;
+  } = {};
+  if (error instanceof Error) {
+    context.errorName = error.name;
+    if ("cause" in error && error.cause instanceof Error) {
+      context.causeName = error.cause.name;
+    }
+  }
+  if (typeof error !== "object" || error === null) return context;
+  if ("code" in error && typeof error.code === "string") {
+    context.errorCode = error.code;
+  }
+  if ("status" in error && typeof error.status === "number") {
+    context.providerStatus = error.status;
+  }
+  if ("type" in error && typeof error.type === "string") {
+    context.providerType = error.type;
+  }
+  return context;
+}
+
 async function createChatSession(userId: number): Promise<ChatSession> {
   const result = await pool.query<ChatSession>(
     `INSERT INTO chat_sessions (user_id)
@@ -377,6 +410,7 @@ router.post(
     let llmLatencyMs: number | null = null;
     let promptTokens: number | null = null;
     let completionTokens: number | null = null;
+    let failureStage = "save_user_turn";
     let retrievedChunkCount = 0;
     let cosineDistances: Array<{
       documentId: number;
@@ -412,12 +446,16 @@ router.post(
       }
       activeSessionId = context.sessionId;
 
+      failureStage = "query_rewrite";
       const rewriteStartedAt = Date.now();
       const retrievalQuery = await rewriteSearchQuery(question, context.history);
       rewriteLatencyMs = Date.now() - rewriteStartedAt;
+
+      failureStage = "query_embedding";
       const qEmbedding = await createEmbedding(retrievalQuery);
       const vectorLiteral = `[${qEmbedding.join(",")}]`;
 
+      failureStage = "chunk_retrieval";
       const matches = await (async () => {
         const client = await pool.connect();
         try {
@@ -564,6 +602,7 @@ router.post(
         answer = ABSTENTION_ANSWER;
         sendEvent({ type: "token", content: answer });
       } else {
+        failureStage = "answer_generation";
         const contextChunks = retrievedMatches.map((match, index) => {
           const locator = match.pageNumber
             ? `page ${match.pageNumber}`
@@ -616,6 +655,7 @@ router.post(
         }
       }
 
+      failureStage = "assistant_turn_save";
       await saveAssistantTurn(userId, activeSessionId, answer, sources);
       sendEvent({ type: "done" });
       console.info(
@@ -663,6 +703,8 @@ router.post(
           completionTokens,
           status: "error",
           errorCode: getErrorCode(err),
+          failureStage,
+          errorContext: getErrorContext(err),
         })
       );
       if (responseStarted) {
