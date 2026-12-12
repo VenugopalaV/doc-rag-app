@@ -187,6 +187,37 @@ function isActiveVersionConflictError(error: unknown): boolean {
   );
 }
 
+function getDocumentSummaryFailureContext(
+  error: DocumentSummaryGenerationError
+): {
+  stage: string;
+  causeName?: string;
+  providerStatus?: number;
+  providerCode?: string;
+  providerType?: string;
+} {
+  const details: {
+    stage: string;
+    causeName?: string;
+    providerStatus?: number;
+    providerCode?: string;
+    providerType?: string;
+  } = { stage: error.failureStage };
+  const cause = error.cause;
+  if (cause instanceof Error) details.causeName = cause.name;
+  if (typeof cause !== "object" || cause === null) return details;
+  if ("status" in cause && typeof cause.status === "number") {
+    details.providerStatus = cause.status;
+  }
+  if ("code" in cause && typeof cause.code === "string") {
+    details.providerCode = cause.code;
+  }
+  if ("type" in cause && typeof cause.type === "string") {
+    details.providerType = cause.type;
+  }
+  return details;
+}
+
 router.get(
   "/",
   limitDocumentListByIp,
@@ -562,6 +593,7 @@ router.post(
             chunkCount,
             status: "error",
             errorCode: getErrorCode(err),
+            summaryFailure: getDocumentSummaryFailureContext(err),
           })
         );
         res.status(502).json({

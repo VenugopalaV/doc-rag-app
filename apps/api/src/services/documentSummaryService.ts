@@ -1,15 +1,24 @@
 import type { DocumentChunk } from "./chunker";
+import { env } from "../config/env";
 import type { DocumentSummary } from "./documentSummaryFormat";
 import { parseDocumentSummary } from "./documentSummaryFormat";
 import { getGeminiClient } from "./geminiClient";
 
-const SUMMARY_MODEL = "gemini-2.5-flash";
 const MAX_CONTEXT_CHUNKS = 40;
 
 export { DocumentSummary, parseDocumentSummary } from "./documentSummaryFormat";
 
+export type DocumentSummaryFailureStage =
+  | "configuration"
+  | "provider_request"
+  | "empty_response"
+  | "invalid_response";
+
 export class DocumentSummaryGenerationError extends Error {
-  constructor(cause: unknown) {
+  constructor(
+    readonly failureStage: DocumentSummaryFailureStage,
+    cause: unknown
+  ) {
     super("Could not generate a valid document summary", { cause });
     this.name = "DocumentSummaryGenerationError";
   }
@@ -39,9 +48,17 @@ function getSummaryContext(chunks: DocumentChunk[]): string {
 export async function generateDocumentSummary(
   chunks: DocumentChunk[]
 ): Promise<DocumentSummary> {
+  if (!env.geminiApiKey) {
+    throw new DocumentSummaryGenerationError(
+      "configuration",
+      new Error("GEMINI_API_KEY is not configured")
+    );
+  }
+
+  let response;
   try {
-    const response = await getGeminiClient().chat.completions.create({
-      model: SUMMARY_MODEL,
+    response = await getGeminiClient().chat.completions.create({
+      model: env.chatModel,
       temperature: 0.2,
       max_tokens: 1000,
       response_format: { type: "json_object" },
@@ -59,15 +76,21 @@ export async function generateDocumentSummary(
         },
       ],
     });
-    const content = response.choices[0]?.message?.content;
-    if (!content) throw new Error("Model returned an empty summary");
-    try {
-      return parseDocumentSummary(content);
-    } catch (error) {
-      throw new DocumentSummaryGenerationError(error);
-    }
   } catch (error) {
-    if (error instanceof DocumentSummaryGenerationError) throw error;
-    throw new DocumentSummaryGenerationError(error);
+    throw new DocumentSummaryGenerationError("provider_request", error);
+  }
+
+  const content = response.choices[0]?.message?.content;
+  if (!content) {
+    throw new DocumentSummaryGenerationError(
+      "empty_response",
+      new Error("Model returned an empty summary")
+    );
+  }
+
+  try {
+    return parseDocumentSummary(content);
+  } catch (error) {
+    throw new DocumentSummaryGenerationError("invalid_response", error);
   }
 }
