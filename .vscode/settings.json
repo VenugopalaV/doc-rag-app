@@ -1,0 +1,7 @@
+{
+  "remote.portsAttributes": {
+    "4000": {
+      "visibility": "public"
+    }
+  }
+}
