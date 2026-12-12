@@ -18,15 +18,31 @@ uses Next.js, and the API uses Express with PostgreSQL and pgvector.
    npm install
    ```
 
-2. Create a local environment file and set a private JWT secret:
+2. Create a private environment file for this machine:
 
    ```sh
    cp .env.example .env
    ```
 
-   Set `JWT_SECRET` to a random value before starting the API. For example,
-   generate one with `openssl rand -base64 32`. The PostgreSQL values in `.env`
-   are for local development; keep `DATABASE_URL` in sync if you change them.
+   Generate a unique database password and JWT secret for this installation:
+
+   ```sh
+   openssl rand -hex 24
+   openssl rand -base64 32
+   ```
+
+   Put the first value in `POSTGRES_PASSWORD` and use the same value in
+   `DATABASE_URL`:
+
+   ```text
+   DATABASE_URL=postgresql://raguser:<same-database-password>@localhost:5432/docrag
+   ```
+
+   Replace the placeholder before running the app. A hexadecimal password is
+   safe to use in this URL without additional encoding. Set the second value as
+   `JWT_SECRET`, and add your own `GEMINI_API_KEY`. Each tester should create
+   their own `.env`; do not distribute or commit yours. `.env.example` contains
+   placeholders, not shared credentials.
 
 3. Start PostgreSQL, the API, and the web app:
 
@@ -40,6 +56,11 @@ uses Next.js, and the API uses Express with PostgreSQL and pgvector.
 
 The database can also be managed separately with `npm run db:up` and
 `npm run db:down`. The API initializes its current database schema on startup.
+The Compose password fallback is for disposable local development only. Do not
+expose PostgreSQL to a public network; on a shared network, bind its host port
+to `127.0.0.1` in `docker-compose.yml`. PostgreSQL only applies
+`POSTGRES_PASSWORD` when initializing a new data volume, so changing `.env`
+does not change the password of an existing database.
 
 ## Architecture
 
