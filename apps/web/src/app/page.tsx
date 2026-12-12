@@ -34,6 +34,12 @@ export default function HomePage() {
   const [asking, setAsking] = useState(false);
   const [selectedDocumentId, setSelectedDocumentId] = useState("all");
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
+  const [documentToDelete, setDocumentToDelete] =
+    useState<DocumentItem | null>(null);
+  const [deletingDocumentId, setDeletingDocumentId] = useState<number | null>(
+    null
+  );
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const hasActiveFileMatch =
     selectedFile !== null &&
     docs.some(
@@ -265,6 +271,61 @@ export default function HomePage() {
       setUploadStatus("Could not reach the backend server.");
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function handleDeleteDocument() {
+    if (!documentToDelete || !token || deletingDocumentId !== null) return;
+
+    const documentId = documentToDelete.id;
+    setDeletingDocumentId(documentId);
+    setDeleteError(null);
+    try {
+      const res = await fetch(`/api/documents/${documentId}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        handleLogout();
+        return;
+      }
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        throw new Error(data.error || "Could not delete this document.");
+      }
+
+      setDocs((previous) => previous.filter((doc) => doc.id !== documentId));
+      setSelectedDocumentId((selectedId) =>
+        selectedId === String(documentId) ? "all" : selectedId
+      );
+      setMessages((previous) =>
+        previous.map((message) => {
+          if (
+            !message.sources?.some(
+              (source) => source.documentId === documentId
+            )
+          ) {
+            return message;
+          }
+          return {
+            ...message,
+            content:
+              message.role === "assistant"
+                ? "This response referenced a deleted document and is no longer available."
+                : message.content,
+            sources: [],
+          };
+        })
+      );
+      setDocumentToDelete(null);
+    } catch (error) {
+      setDeleteError(
+        error instanceof Error ? error.message : "Could not delete this document."
+      );
+    } finally {
+      setDeletingDocumentId(null);
     }
   }
 
@@ -511,11 +572,28 @@ export default function HomePage() {
                     key={doc.id}
                     className="rounded-lg border border-slate-200 bg-slate-50 p-3"
                   >
-                    <div className="text-xs font-semibold text-slate-800">
-                      {doc.title || doc.fileName || doc.id}
-                      <span className="ml-2 font-normal text-slate-500">
-                        v{doc.version ?? 1}
-                      </span>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="text-xs font-semibold text-slate-800">
+                        {doc.title || doc.fileName || doc.id}
+                        <span className="ml-2 font-normal text-slate-500">
+                          v{doc.version ?? 1}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={
+                          asking ||
+                          loadingChatSession ||
+                          deletingDocumentId !== null
+                        }
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDocumentToDelete(doc);
+                        }}
+                        className="shrink-0 text-xs font-medium text-red-700 hover:text-red-900 disabled:opacity-50"
+                      >
+                        Delete
+                      </button>
                     </div>
                     {doc.summary && (
                       <p className="mt-2 whitespace-pre-line text-xs leading-5 text-slate-600">
@@ -699,6 +777,60 @@ export default function HomePage() {
           </form>
         </main>
       </div>
+      {documentToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-document-title"
+            aria-describedby="delete-document-description"
+            className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl"
+          >
+            <h2
+              id="delete-document-title"
+              className="text-base font-semibold text-slate-900"
+            >
+              Delete document?
+            </h2>
+            <p
+              id="delete-document-description"
+              className="mt-2 text-sm text-slate-600"
+            >
+              Permanently delete{" "}
+              {documentToDelete.title ||
+                documentToDelete.fileName ||
+                "this document"}
+              , its indexed content, and its saved citations? This cannot be
+              undone.
+            </p>
+            {deleteError && (
+              <p role="alert" className="mt-3 text-sm text-red-700">
+                {deleteError}
+              </p>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingDocumentId !== null}
+                onClick={() => setDocumentToDelete(null)}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingDocumentId !== null}
+                onClick={() => void handleDeleteDocument()}
+                className="rounded-lg bg-red-700 px-3 py-2 text-sm font-medium text-white hover:bg-red-800 disabled:opacity-50"
+              >
+                {deletingDocumentId === documentToDelete.id
+                  ? "Deleting..."
+                  : "Delete permanently"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

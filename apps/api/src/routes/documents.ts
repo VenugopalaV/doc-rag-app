@@ -1,6 +1,7 @@
 import { NextFunction, Router, Response } from "express";
 import { createHash } from "crypto";
 import multer from "multer";
+import type { PoolClient } from "pg";
 import { pool } from "../db/pool";
 import { AuthRequest, requireAuth } from "../middleware/auth";
 import {
@@ -44,6 +45,8 @@ const limitDocumentUploadsByIp = createIpRateLimiter({
   maxRequests: 15,
   message: "Too many uploads from this network. Please try again shortly.",
 });
+const DELETED_DOCUMENT_MESSAGE =
+  "This response referenced a deleted document and is no longer available.";
 
 class UnsupportedFileTypeError extends Error {
   constructor() {
@@ -212,6 +215,121 @@ router.get(
         })
       );
       res.status(500).json({ error: "Failed to fetch documents" });
+    }
+  }
+);
+
+router.delete(
+  "/:id",
+  limitDocumentListByIp,
+  requireAuth,
+  limitDocumentListByUser,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    const documentId = Number(req.params.id);
+    if (!Number.isSafeInteger(documentId) || documentId < 1) {
+      res.status(400).json({ error: "Invalid document ID" });
+      return;
+    }
+
+    let client: PoolClient | null = null;
+    try {
+      client = await pool.connect();
+      await client.query("BEGIN");
+      const document = await client.query<{ id: number }>(
+        `SELECT id
+         FROM documents
+         WHERE id = $1 AND user_id = $2
+         FOR UPDATE`,
+        [documentId, req.userId]
+      );
+      if (document.rows.length === 0) {
+        await client.query("ROLLBACK");
+        console.info(
+          JSON.stringify({
+            event: "document.delete",
+            requestId: getRequestId(res),
+            userId: req.userId,
+            documentId,
+            status: "not_found",
+          })
+        );
+        res.status(404).json({ error: "Document not found" });
+        return;
+      }
+
+      await client.query(
+        `UPDATE chat_messages AS message
+         SET sources = COALESCE(
+               (
+                 SELECT jsonb_agg(source_entry.ref ORDER BY source_entry.ordinality)
+                 FROM jsonb_array_elements(message.sources)
+                   WITH ORDINALITY AS source_entry(ref, ordinality)
+                 WHERE source_entry.ref->>'documentId' <> $1::text
+               ),
+               '[]'::jsonb
+             ),
+             content = CASE
+               WHEN message.role = 'assistant' THEN $3
+               ELSE message.content
+             END
+         WHERE message.user_id = $2
+           AND message.sources @> jsonb_build_array(
+             jsonb_build_object('documentId', $1)
+           )`,
+        [documentId, req.userId, DELETED_DOCUMENT_MESSAGE]
+      );
+
+      const deleted = await client.query<{ id: number }>(
+        `DELETE FROM documents
+         WHERE id = $1 AND user_id = $2
+         RETURNING id`,
+        [documentId, req.userId]
+      );
+      if (deleted.rows.length !== 1) {
+        throw new Error("Document disappeared during deletion");
+      }
+
+      await client.query("COMMIT");
+      console.info(
+        JSON.stringify({
+          event: "document.delete",
+          requestId: getRequestId(res),
+          userId: req.userId,
+          documentId,
+          status: "success",
+        })
+      );
+      res.status(204).end();
+    } catch (error) {
+      if (client) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          console.error(
+            JSON.stringify({
+              event: "document.delete.rollback",
+              requestId: getRequestId(res),
+              userId: req.userId,
+              documentId,
+              status: "error",
+              errorCode: getErrorCode(rollbackError),
+            })
+          );
+        }
+      }
+      console.error(
+        JSON.stringify({
+          event: "document.delete",
+          requestId: getRequestId(res),
+          userId: req.userId,
+          documentId,
+          status: "error",
+          errorCode: getErrorCode(error),
+        })
+      );
+      res.status(500).json({ error: "Failed to delete document" });
+    } finally {
+      client?.release();
     }
   }
 );

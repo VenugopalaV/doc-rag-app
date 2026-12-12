@@ -148,6 +148,17 @@ export async function initDb(): Promise<void> {
   await pool.query(`
     DO $$
     BEGIN
+      IF EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'document_chunks_document_user_fk'
+          AND conrelid = 'document_chunks'::regclass
+          AND confdeltype <> 'c'
+      ) THEN
+        ALTER TABLE document_chunks
+          DROP CONSTRAINT document_chunks_document_user_fk;
+      END IF;
+
       IF NOT EXISTS (
         SELECT 1
         FROM pg_constraint
@@ -158,6 +169,55 @@ export async function initDb(): Promise<void> {
           ADD CONSTRAINT document_chunks_document_user_fk
           FOREIGN KEY (document_id, user_id)
           REFERENCES documents(id, user_id)
+          ON DELETE CASCADE;
+      END IF;
+    END
+    $$;
+  `);
+  await pool.query(`
+    DO $$
+    DECLARE
+      chunk_document_id_att SMALLINT;
+      documents_id_att SMALLINT;
+      has_cascade BOOLEAN := FALSE;
+      existing_fk RECORD;
+    BEGIN
+      SELECT attnum INTO chunk_document_id_att
+      FROM pg_attribute
+      WHERE attrelid = 'document_chunks'::regclass
+        AND attname = 'document_id'
+        AND NOT attisdropped;
+
+      SELECT attnum INTO documents_id_att
+      FROM pg_attribute
+      WHERE attrelid = 'documents'::regclass
+        AND attname = 'id'
+        AND NOT attisdropped;
+
+      FOR existing_fk IN
+        SELECT conname, confdeltype
+        FROM pg_constraint
+        WHERE conrelid = 'document_chunks'::regclass
+          AND confrelid = 'documents'::regclass
+          AND contype = 'f'
+          AND conkey = ARRAY[chunk_document_id_att]::smallint[]
+          AND confkey = ARRAY[documents_id_att]::smallint[]
+      LOOP
+        IF existing_fk.confdeltype = 'c' THEN
+          has_cascade := TRUE;
+        ELSE
+          EXECUTE format(
+            'ALTER TABLE document_chunks DROP CONSTRAINT %I',
+            existing_fk.conname
+          );
+        END IF;
+      END LOOP;
+
+      IF NOT has_cascade THEN
+        ALTER TABLE document_chunks
+          ADD CONSTRAINT document_chunks_document_id_fk
+          FOREIGN KEY (document_id)
+          REFERENCES documents(id)
           ON DELETE CASCADE;
       END IF;
     END

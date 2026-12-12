@@ -269,6 +269,91 @@ async function runSmokeTest(): Promise<void> {
     [],
     "User B must not retrieve User A's document chunks"
   );
+
+  await expectStatus(
+    await apiRequest(`/api/documents/${upload.document.id}`, userB.token, {
+      method: "DELETE",
+    }),
+    404,
+    "Cross-user document deletion"
+  );
+  const documentAfterCrossUserDelete = await database.query<{
+    count: number;
+  }>("SELECT COUNT(*)::integer AS count FROM documents WHERE id = $1", [
+    upload.document.id,
+  ]);
+  assert.equal(documentAfterCrossUserDelete.rows[0].count, 1);
+
+  await expectStatus(
+    await apiRequest(`/api/documents/${upload.document.id}`, userA.token, {
+      method: "DELETE",
+    }),
+    204,
+    "Document deletion"
+  );
+
+  const remainingDocuments = await database.query<{ count: number }>(
+    "SELECT COUNT(*)::integer AS count FROM documents WHERE id = $1",
+    [upload.document.id]
+  );
+  assert.equal(remainingDocuments.rows[0].count, 0);
+  const remainingChunks = await database.query<{ count: number }>(
+    "SELECT COUNT(*)::integer AS count FROM document_chunks WHERE document_id = $1",
+    [upload.document.id]
+  );
+  assert.equal(remainingChunks.rows[0].count, 0);
+
+  const postDeleteChat = await parseChatEvents(
+    await apiRequest("/api/chat", userA.token, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        question: "What port did the Quasar relay service use?",
+        sessionId: session.id,
+      }),
+    })
+  );
+  const postDeleteSources = postDeleteChat.find(
+    (event) => event.type === "sources"
+  );
+  const postDeleteAnswer = postDeleteChat
+    .filter((event) => event.type === "token")
+    .map((event) => event.content || "")
+    .join("");
+  assert.deepEqual(postDeleteSources?.sources, []);
+  assert.equal(
+    postDeleteAnswer,
+    "I couldn't find the answer in your uploaded documents.",
+    "Chat must not answer using deleted document content"
+  );
+
+  const sanitizedSessionResponse = await apiRequest(
+    `/api/chat/sessions/${session.id}`,
+    userA.token
+  );
+  await expectStatus(sanitizedSessionResponse, 200, "Sanitized chat history reload");
+  const sanitizedSession = (await sanitizedSessionResponse.json()) as {
+    messages: Array<{
+      role: "user" | "assistant";
+      content: string;
+      sources: Array<{ documentId: number }>;
+    }>;
+  };
+  assert.ok(
+    sanitizedSession.messages.every((message) =>
+      message.sources.every((source) => source.documentId !== upload.document.id)
+    ),
+    "Saved chat history must not retain citations to the deleted document"
+  );
+  assert.ok(
+    sanitizedSession.messages.some(
+      (message) =>
+        message.role === "assistant" &&
+        message.content ===
+          "This response referenced a deleted document and is no longer available."
+    ),
+    "Saved answers based on the deleted document must be invalidated"
+  );
 }
 
 async function main(): Promise<void> {
@@ -293,7 +378,9 @@ async function main(): Promise<void> {
   }
 
   if (failure) throw failure;
-  console.log("Smoke tests passed: auth, isolation, ingestion, grounded follow-up, and history.");
+  console.log(
+    "Smoke tests passed: auth, isolation, ingestion, grounded follow-up, history, and hard deletion."
+  );
 }
 
 main().catch((error: unknown) => {
