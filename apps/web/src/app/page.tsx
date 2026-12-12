@@ -2,7 +2,7 @@
 
 import { ChangeEvent, FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { ChatMessage, DocumentItem } from "@/lib/types";
+import type { ChatMessage, ChatSource, DocumentItem } from "@/lib/types";
 
 export default function HomePage() {
   const router = useRouter();
@@ -23,6 +23,8 @@ export default function HomePage() {
   ]);
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
+  const [selectedDocumentId, setSelectedDocumentId] = useState("all");
+  const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
 
   useEffect(() => {
     const savedToken = localStorage.getItem("docrag_token");
@@ -136,7 +138,13 @@ export default function HomePage() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ question: trimmed }),
+        body: JSON.stringify({
+          question: trimmed,
+          documentId:
+            selectedDocumentId === "all"
+              ? null
+              : Number(selectedDocumentId),
+        }),
       });
 
       const data = await res.json();
@@ -150,6 +158,7 @@ export default function HomePage() {
           id: `${Date.now()}-a`,
           role: "assistant",
           content: replyText,
+          sources: res.ok ? (data.sources as ChatSource[]) || [] : [],
         },
       ]);
     } catch {
@@ -260,8 +269,23 @@ export default function HomePage() {
 
         {/* Right Pane: Chat */}
         <main className="flex flex-col rounded-xl border border-slate-200 bg-white shadow-sm md:col-span-8">
-          <div className="border-b border-slate-200 px-5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
             <h2 className="text-sm font-semibold text-slate-900">Chat with your documents</h2>
+            <label className="flex items-center gap-2 text-xs text-slate-600">
+              Document
+              <select
+                value={selectedDocumentId}
+                onChange={(e) => setSelectedDocumentId(e.target.value)}
+                className="max-w-56 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700"
+              >
+                <option value="all">All documents</option>
+                {docs.map((doc) => (
+                  <option key={doc.id} value={doc.id}>
+                    {doc.fileName || doc.title}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto p-5">
@@ -272,14 +296,50 @@ export default function HomePage() {
                   msg.role === "user" ? "justify-end" : "justify-start"
                 }`}
               >
+              <div className="max-w-[80%]">
                 <div
-                  className={`max-w-[80%] rounded-xl px-4 py-2.5 text-sm whitespace-pre-wrap ${
+                  className={`rounded-xl px-4 py-2.5 text-sm whitespace-pre-wrap ${
                     msg.role === "user"
                       ? "bg-slate-900 text-white"
                       : "bg-slate-100 text-slate-800"
                   }`}
                 >
                   {msg.content}
+                </div>
+                {msg.sources && msg.sources.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {msg.sources.map((source) => {
+                      const sourceId = `${msg.id}-${source.documentId}-${source.chunkIndex}`;
+                      const isExpanded = expandedSourceId === sourceId;
+                      const location = source.pageNumber
+                        ? `p. ${source.pageNumber}`
+                        : source.sectionTitle || `chunk ${source.chunkIndex + 1}`;
+
+                      return (
+                        <div key={sourceId}>
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() =>
+                              setExpandedSourceId(
+                                isExpanded ? null : sourceId
+                              )
+                            }
+                            title={`Hybrid relevance score: ${source.score.toFixed(3)}`}
+                            className="rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100"
+                          >
+                            {source.filename} · {location}
+                          </button>
+                          {isExpanded && (
+                            <p className="mt-1 max-w-md rounded-lg border border-slate-200 bg-white p-2 text-xs text-slate-600">
+                              {source.snippet}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
                 </div>
               </div>
             ))}

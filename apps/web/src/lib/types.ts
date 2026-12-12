@@ -4,14 +4,25 @@ export interface User {
 }
 
 export interface DocumentItem {
-  id: string;
+  id: number;
   title: string;
   fileName?: string;
   createdAt?: string;
+}
+
+export interface ChatSource {
+  documentId: number;
+  filename: string;
+  chunkIndex: number;
+  pageNumber: number | null;
+  sectionTitle: string | null;
+  snippet: string;
+  score: number;
 }
 
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  sources?: ChatSource[];
 }

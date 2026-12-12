@@ -5,6 +5,9 @@ const openai = new OpenAI({
   apiKey: env.openaiApiKey,
 });
 
+export const ABSTENTION_ANSWER =
+  "I couldn't find that in your uploaded documents.";
+
 function embeddingRequest(input: string | string[]) {
   const supportsCustomDimensions =
     env.embeddingModel.startsWith("text-embedding-3-") ||
@@ -45,10 +48,11 @@ export async function generateChatAnswer(
   question: string,
   contextChunks: string[]
 ): Promise<string> {
-  const contextBlock =
-    contextChunks.length > 0
-      ? contextChunks.map((c, idx) => `--- Chunk ${idx + 1} ---\n${c}`).join("\n\n")
-      : "No document chunks retrieved.";
+  if (contextChunks.length === 0) return ABSTENTION_ANSWER;
+
+  const contextBlock = contextChunks
+    .map((chunk, idx) => `--- Source ${idx + 1} ---\n${chunk}`)
+    .join("\n\n");
 
   const response = await openai.chat.completions.create({
     model: env.chatModel,
@@ -57,7 +61,7 @@ export async function generateChatAnswer(
       {
         role: "system",
         content:
-          "Answer using only the provided document excerpts. Give a detailed, direct answer when the excerpts support it, and identify the source document when useful. If the excerpts do not contain the requested information, say so plainly instead of guessing.",
+          `Answer only using the provided document excerpts. Do not use outside knowledge or make unsupported inferences. Cite supporting excerpts using their source labels. If the excerpts do not contain the answer, reply exactly: "${ABSTENTION_ANSWER}"`,
       },
       {
         role: "user",

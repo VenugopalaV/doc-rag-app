@@ -23,13 +23,24 @@ export async function initDb(): Promise<void> {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       title TEXT NOT NULL,
       file_name TEXT NOT NULL,
+      content_hash TEXT,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
   `);
 
   await pool.query(`
+    ALTER TABLE documents
+    ADD COLUMN IF NOT EXISTS content_hash TEXT;
+  `);
+
+  await pool.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_id_user_id
     ON documents(id, user_id);
+  `);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_user_content_hash
+    ON documents(user_id, content_hash)
+    WHERE content_hash IS NOT NULL;
   `);
 
   await pool.query(`
@@ -40,12 +51,20 @@ export async function initDb(): Promise<void> {
       chunk_index INTEGER NOT NULL,
       content TEXT NOT NULL,
       embedding vector(${EMBEDDING_DIMENSIONS}),
+      page_number INTEGER,
+      section_title TEXT,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       CONSTRAINT document_chunks_document_user_fk
         FOREIGN KEY (document_id, user_id)
         REFERENCES documents(id, user_id)
         ON DELETE CASCADE
     );
+  `);
+
+  await pool.query(`
+    ALTER TABLE document_chunks
+      ADD COLUMN IF NOT EXISTS page_number INTEGER,
+      ADD COLUMN IF NOT EXISTS section_title TEXT;
   `);
 
   await pool.query(`
@@ -72,5 +91,13 @@ export async function initDb(): Promise<void> {
   `);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_chunks_document_id ON document_chunks(document_id);
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_chunks_user_document_id
+    ON document_chunks(user_id, document_id);
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_chunks_content_fts
+    ON document_chunks USING GIN (to_tsvector('english', content));
   `);
 }
