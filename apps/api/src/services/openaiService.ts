@@ -61,7 +61,7 @@ export async function generateChatAnswer(
       {
         role: "system",
         content:
-          `Answer only using the provided document excerpts. Do not use outside knowledge or make unsupported inferences. Cite supporting excerpts using their source labels. If the excerpts do not contain the answer, reply exactly: "${ABSTENTION_ANSWER}"`,
+          `Answer only using the provided document excerpts. Do not use outside knowledge or make unsupported inferences. Cite factual claims inline as [Source 1] using only the supplied source labels. If the excerpts do not contain the answer, reply exactly: "${ABSTENTION_ANSWER}"`,
       },
       {
         role: "user",
@@ -72,6 +72,6 @@ export async function generateChatAnswer(
 
   return (
     response.choices[0]?.message?.content?.trim() ||
-    "No answer could be generated."
+    ABSTENTION_ANSWER
   );
 }

@@ -49,9 +49,10 @@ The database can also be managed separately with `npm run db:up` and
 - `docker-compose.yml`: local PostgreSQL with the pgvector extension.
 - `uploads/`: reserved for local uploads; ignored by Git.
 
-The API currently has a minimal health endpoint and database bootstrap only.
-Document upload, parsing, chunking, embedding, retrieval, chat generation,
-citations, and auth/document/chat routes are not implemented yet.
+The API supports authenticated document uploads and chat. Uploads are
+deduplicated per user by SHA-256, chunked with page or section metadata, and
+retrieved with user-scoped vector and full-text search. Chat responses abstain
+when no chunks meet the cosine-distance threshold and include source snippets.
 
 ## Decisions and trade-offs
 
@@ -62,14 +63,12 @@ citations, and auth/document/chat routes are not implemented yet.
 - The existing API schema is initialized with idempotent SQL at startup rather
   than a migration framework. This keeps the early scaffold small but should be
   replaced with versioned migrations before schema changes become frequent.
-- Uploaded files are intended to be stored locally under user-scoped paths.
-  The upload implementation and authorization checks still need to be built;
-  no upload endpoint currently exists.
+- Uploaded files are processed in memory and stored as user-scoped document
+  and chunk records.
 
 ## Skipped items and risks
 
-- No parser, embedding/generation provider integration, vector retrieval flow,
-  or chat/document API routes yet.
+- No OCR, versioned database migrations, or automated test suite yet.
 - No versioned database migrations or automated test suite yet.
 - Authenticated document and chat operations scope queries to the verified
   `req.userId`. A composite foreign key ensures every chunk has the same owner
