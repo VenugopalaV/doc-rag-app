@@ -90,6 +90,15 @@ function getErrorCode(error: unknown): string {
   return error instanceof Error ? error.name : "UNKNOWN";
 }
 
+function getProviderStatus(error: unknown): number | null {
+  return typeof error === "object" &&
+    error !== null &&
+    "status" in error &&
+    typeof error.status === "number"
+    ? error.status
+    : null;
+}
+
 function getErrorContext(error: unknown): {
   errorName?: string;
   errorCode?: string;
@@ -682,6 +691,10 @@ router.post(
       );
       if (!res.destroyed) res.end();
     } catch (err) {
+      const rateLimited = getProviderStatus(err) === 429;
+      const errorMessage = rateLimited
+        ? "Gemini rate limit reached. Check your API quota or wait before retrying."
+        : "Failed to generate answer";
       console.error(
         JSON.stringify({
           event: "chat.request",
@@ -709,11 +722,13 @@ router.post(
       );
       if (responseStarted) {
         if (!res.destroyed) {
-          sendEvent({ type: "error", error: "Failed to generate answer" });
+          sendEvent({ type: "error", error: errorMessage });
           res.end();
         }
       } else {
-        res.status(500).json({ error: "Failed to generate answer" });
+        res
+          .status(rateLimited ? 429 : 500)
+          .json({ error: errorMessage });
       }
     }
   }
