@@ -1,9 +1,5 @@
-import OpenAI from "openai";
 import { EMBEDDING_DIMENSIONS, env } from "../config/env";
-
-const openai = new OpenAI({
-  apiKey: env.openaiApiKey,
-});
+import { getGeminiClient } from "./geminiClient";
 
 export const ABSTENTION_ANSWER =
   "I couldn't find the answer in your uploaded documents.";
@@ -54,7 +50,9 @@ function validateEmbeddingDimensions(embedding: number[]): number[] {
 }
 
 export async function createEmbedding(text: string): Promise<number[]> {
-  const response = await openai.embeddings.create(embeddingRequest(text));
+  const response = await getGeminiClient().embeddings.create(
+    embeddingRequest(text)
+  );
   return validateEmbeddingDimensions(response.data[0].embedding);
 }
 
@@ -71,7 +69,9 @@ export async function createEmbeddingsBatch(
   for (let start = 0; start < texts.length; start += batchSize) {
     const batch = texts.slice(start, start + batchSize);
     try {
-      const response = await openai.embeddings.create(embeddingRequest(batch));
+      const response = await getGeminiClient().embeddings.create(
+        embeddingRequest(batch)
+      );
       const orderedData = [...response.data].sort((a, b) => a.index - b.index);
       if (orderedData.length !== batch.length) {
         throw new Error(
@@ -103,7 +103,7 @@ export async function rewriteSearchQuery(
   const formattedHistory = history
     .map((turn) => `${turn.role}: ${turn.content}`)
     .join("\n");
-  const response = await openai.chat.completions.create({
+  const response = await getGeminiClient().chat.completions.create({
     model: env.chatModel,
     temperature: 0,
     max_tokens: 120,
@@ -136,7 +136,7 @@ export async function* streamChatAnswer(
     .map((chunk, idx) => `--- Source ${idx + 1} ---\n${chunk}`)
     .join("\n\n");
 
-  const stream = await openai.chat.completions.create({
+  const stream = await getGeminiClient().chat.completions.create({
     model: env.chatModel,
     temperature: 0.2,
     stream: true,

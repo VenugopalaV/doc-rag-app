@@ -12,7 +12,7 @@ import {
   createEmbedding,
   rewriteSearchQuery,
   streamChatAnswer,
-} from "../services/openaiService";
+} from "../services/geminiService";
 import { env } from "../config/env";
 
 const router = Router();

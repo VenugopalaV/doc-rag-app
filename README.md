@@ -57,10 +57,11 @@ and Markdown-table blocks; table chunking repeats headers when a table must be
 split. Embeddings are requested in bounded batches. Retrieval combines
 user-scoped vector and full-text search, with a cosine HNSW index. Chat responses
 stream over SSE and cite retrieved excerpts with clickable source previews.
-After chunking, each upload is summarized with Gemini 2.5 Flash into an
-executive summary and three suggested questions; these appear in the document
-sidebar and can be clicked to start a document-scoped chat. Set `GEMINI_API_KEY`
-alongside the embedding provider credentials in `.env`.
+Chat, embeddings, and document summaries use Gemini through its OpenAI-compatible
+API. Set `GEMINI_API_KEY` in `.env`; `EMBEDDING_MODEL` and `CHAT_MODEL` select
+Gemini models. After chunking, each upload is summarized with Gemini 2.5 Flash
+into an executive summary and three suggested questions; these appear in the
+document sidebar and can be clicked to start a document-scoped chat.
 `MAX_VECTOR_DISTANCE` configures the cosine-distance cutoff (default `0.5`,
 valid range `0`–`2`); if no chunks meet it, the API abstains without invoking
 answer generation. Saved chat sessions retain user/assistant turns and

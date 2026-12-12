@@ -16,7 +16,7 @@ import { chunkText } from "../services/chunker";
 import {
   createEmbeddingsBatch,
   EmbeddingBatchError,
-} from "../services/openaiService";
+} from "../services/geminiService";
 import {
   generateDocumentSummary,
   DocumentSummaryGenerationError,

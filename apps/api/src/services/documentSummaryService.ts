@@ -1,8 +1,7 @@
-import OpenAI from "openai";
-import { env } from "../config/env";
 import type { DocumentChunk } from "./chunker";
 import type { DocumentSummary } from "./documentSummaryFormat";
 import { parseDocumentSummary } from "./documentSummaryFormat";
+import { getGeminiClient } from "./geminiClient";
 
 const SUMMARY_MODEL = "gemini-2.5-flash";
 const MAX_CONTEXT_CHUNKS = 40;
@@ -40,18 +39,8 @@ function getSummaryContext(chunks: DocumentChunk[]): string {
 export async function generateDocumentSummary(
   chunks: DocumentChunk[]
 ): Promise<DocumentSummary> {
-  if (!env.geminiApiKey) {
-    throw new DocumentSummaryGenerationError(
-      new Error("GEMINI_API_KEY is not configured")
-    );
-  }
-
   try {
-    const client = new OpenAI({
-      apiKey: env.geminiApiKey,
-      baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/",
-    });
-    const response = await client.chat.completions.create({
+    const response = await getGeminiClient().chat.completions.create({
       model: SUMMARY_MODEL,
       temperature: 0.2,
       max_tokens: 1000,

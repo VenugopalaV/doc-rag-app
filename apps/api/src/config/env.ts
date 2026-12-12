@@ -35,9 +35,8 @@ export const env = {
   frontendUrl: process.env.FRONTEND_URL || "http://localhost:3000",
   jwtSecret: required("JWT_SECRET"),
   databaseUrl: required("DATABASE_URL"),
-  openaiApiKey: process.env.OPENAI_API_KEY || "",
   geminiApiKey: process.env.GEMINI_API_KEY?.trim() || "",
-  embeddingModel: process.env.EMBEDDING_MODEL || "text-embedding-3-small",
-  chatModel: process.env.CHAT_MODEL || "gpt-4o-mini",
+  embeddingModel: process.env.EMBEDDING_MODEL || "gemini-embedding-001",
+  chatModel: process.env.CHAT_MODEL || "gemini-2.5-flash",
   maxVectorDistance,
 };
