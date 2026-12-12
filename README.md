@@ -54,8 +54,10 @@ limited to 15 MB and `.txt`, `.md`, or `.pdf` files, deduplicated per user by
 SHA-256, and split into overlapping chunks near paragraph, sentence, or newline
 boundaries. Embeddings are requested in bounded batches. Retrieval combines
 user-scoped vector and full-text search, with a cosine HNSW index. Chat responses
-stream over SSE, include source snippets, and abstain when no chunks meet the
-cosine-distance threshold. Saved chat sessions retain user/assistant turns and
+stream over SSE and cite retrieved excerpts with clickable source previews.
+`MAX_VECTOR_DISTANCE` configures the cosine-distance cutoff (default `0.5`,
+valid range `0`–`2`); if no chunks meet it, the API abstains without invoking
+answer generation. Saved chat sessions retain user/assistant turns and
 retrieved sources. Follow-up questions are rewritten from the last three turns
 before retrieval. Authenticated chat and document requests have per-user and
 per-IP rate limits; these in-memory limits apply per API process.

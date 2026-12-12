@@ -24,6 +24,7 @@ export interface ChatSource {
   sectionTitle: string | null;
   snippet: string;
   score: number;
+  similarity?: number;
   distance?: number;
 }
 

@@ -13,9 +13,10 @@ import {
   rewriteSearchQuery,
   streamChatAnswer,
 } from "../services/openaiService";
+import { env } from "../config/env";
 
 const router = Router();
-const MAX_COSINE_DISTANCE = 0.5;
+const MAX_VECTOR_DISTANCE = env.maxVectorDistance;
 const RETRIEVAL_TOP_K = 5;
 const limitChatRequestsByUser = createUserRateLimiter({
   windowMs: 60_000,
@@ -517,7 +518,7 @@ router.post(
       })();
       retrievalMs = Date.now() - requestStartedAt;
       const retrievedMatches = matches.rows
-        .filter((match) => match.distance <= MAX_COSINE_DISTANCE)
+        .filter((match) => match.distance <= MAX_VECTOR_DISTANCE)
         .slice(0, RETRIEVAL_TOP_K);
       retrievalCandidateCount = matches.rows.length;
       retrievedChunkCount = retrievedMatches.length;
@@ -538,7 +539,8 @@ router.post(
           match.content.length > 240
             ? `${match.content.slice(0, 240).trimEnd()}...`
             : match.content,
-        score: match.score,
+        score: 1 - match.distance,
+        similarity: 1 - match.distance,
         distance: match.distance,
       }));
 
@@ -596,7 +598,7 @@ router.post(
               retrievedChunkCount,
               retrievalCandidateCount,
               cosineDistances,
-              cosineDistanceThreshold: MAX_COSINE_DISTANCE,
+              cosineDistanceThreshold: MAX_VECTOR_DISTANCE,
               retrievalTopK: RETRIEVAL_TOP_K,
               retrievalMs,
               rewriteLatencyMs,
@@ -625,7 +627,7 @@ router.post(
           retrievedChunkCount,
           retrievalCandidateCount,
           cosineDistances,
-          cosineDistanceThreshold: MAX_COSINE_DISTANCE,
+          cosineDistanceThreshold: MAX_VECTOR_DISTANCE,
           retrievalTopK: RETRIEVAL_TOP_K,
           retrievalMs,
           rewriteLatencyMs,
@@ -649,7 +651,7 @@ router.post(
           retrievedChunkCount,
           retrievalCandidateCount,
           cosineDistances,
-          cosineDistanceThreshold: MAX_COSINE_DISTANCE,
+          cosineDistanceThreshold: MAX_VECTOR_DISTANCE,
           retrievalTopK: RETRIEVAL_TOP_K,
           retrievalMs,
           rewriteLatencyMs,

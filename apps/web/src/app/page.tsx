@@ -573,6 +573,11 @@ export default function HomePage() {
                     {msg.sources.map((source) => {
                       const sourceId = `${msg.id}-${source.documentId}-${source.chunkIndex}`;
                       const isExpanded = expandedSourceId === sourceId;
+                      const similarity =
+                        source.similarity ??
+                        (source.distance === undefined
+                          ? null
+                          : 1 - source.distance);
                       const location = source.pageNumber
                         ? `p. ${source.pageNumber}`
                         : source.sectionTitle || `chunk ${source.chunkIndex + 1}`;
@@ -587,7 +592,11 @@ export default function HomePage() {
                                 isExpanded ? null : sourceId
                               )
                             }
-                            title={`Hybrid relevance score: ${source.score.toFixed(3)}`}
+                            title={
+                              similarity === null
+                                ? `Relevance score: ${source.score.toFixed(3)}`
+                                : `Cosine similarity: ${similarity.toFixed(3)}`
+                            }
                             className="rounded-full border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100"
                           >
                             {source.filename} · {location}
