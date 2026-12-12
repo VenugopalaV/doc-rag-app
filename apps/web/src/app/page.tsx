@@ -268,9 +268,16 @@ export default function HomePage() {
     }
   }
 
-  async function handleAsk(e: FormEvent) {
+  function handleAsk(e: FormEvent) {
     e.preventDefault();
-    const trimmed = question.trim();
+    void askQuestion(question, selectedDocumentId);
+  }
+
+  async function askQuestion(
+    questionText: string,
+    documentId: string = selectedDocumentId
+  ) {
+    const trimmed = questionText.trim();
     if (!trimmed || !token || asking) return;
 
     const assistantId = `${Date.now()}-a`;
@@ -304,9 +311,7 @@ export default function HomePage() {
         body: JSON.stringify({
           question: trimmed,
           documentId:
-            selectedDocumentId === "all"
-              ? null
-              : Number(selectedDocumentId),
+            documentId === "all" ? null : Number(documentId),
           sessionId,
         }),
       });
@@ -504,12 +509,41 @@ export default function HomePage() {
                 {docs.map((doc) => (
                   <li
                     key={doc.id}
-                    className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800"
+                    className="rounded-lg border border-slate-200 bg-slate-50 p-3"
                   >
-                    {doc.title || doc.fileName || doc.id}
-                    <span className="ml-2 text-slate-500">
-                      v{doc.version ?? 1}
-                    </span>
+                    <div className="text-xs font-semibold text-slate-800">
+                      {doc.title || doc.fileName || doc.id}
+                      <span className="ml-2 font-normal text-slate-500">
+                        v{doc.version ?? 1}
+                      </span>
+                    </div>
+                    {doc.summary && (
+                      <p className="mt-2 whitespace-pre-line text-xs leading-5 text-slate-600">
+                        {doc.summary}
+                      </p>
+                    )}
+                    {doc.suggestedQuestions &&
+                      doc.suggestedQuestions.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {doc.suggestedQuestions.map((suggestedQuestion) => (
+                            <button
+                              key={suggestedQuestion}
+                              type="button"
+                              disabled={asking || loadingChatSession}
+                              onClick={() => {
+                                setSelectedDocumentId(String(doc.id));
+                                void askQuestion(
+                                  suggestedQuestion,
+                                  String(doc.id)
+                                );
+                              }}
+                              className="rounded-full border border-slate-300 bg-white px-2.5 py-1 text-left text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            >
+                              {suggestedQuestion}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                   </li>
                 ))}
               </ul>

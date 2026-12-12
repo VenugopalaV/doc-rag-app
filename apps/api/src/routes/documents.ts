@@ -16,6 +16,10 @@ import {
   createEmbeddingsBatch,
   EmbeddingBatchError,
 } from "../services/openaiService";
+import {
+  generateDocumentSummary,
+  DocumentSummaryGenerationError,
+} from "../services/documentSummaryService";
 
 const router = Router();
 const MAX_FILE_SIZE = 15 * 1024 * 1024;
@@ -88,6 +92,8 @@ interface UploadedDocument {
   fileName: string;
   version: number;
   createdAt: Date;
+  summary: string;
+  suggestedQuestions: string[];
 }
 
 function getRequestId(res: Response): string | null {
@@ -186,7 +192,8 @@ router.get(
   async (req: AuthRequest, res: Response): Promise<void> => {
     try {
       const result = await pool.query(
-        `SELECT id, title, file_name AS "fileName", version,
+        `SELECT id, title, file_name AS "fileName", version, summary,
+                suggested_questions AS "suggestedQuestions",
                 created_at AS "createdAt"
          FROM documents
          WHERE user_id = $1 AND is_active = TRUE
@@ -294,6 +301,7 @@ router.post(
         return;
       }
 
+      const documentSummary = await generateDocumentSummary(chunks);
       const embeddings = await createEmbeddingsBatch(
         chunks.map((chunk) => chunk.content)
       );
@@ -349,9 +357,11 @@ router.post(
 
         const docInsert = await client.query<UploadedDocument>(
           `INSERT INTO documents
-             (user_id, title, file_name, content_hash, logical_name, version, is_active)
-           VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+             (user_id, title, file_name, content_hash, logical_name, version,
+              is_active, summary, suggested_questions)
+           VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $8::jsonb)
            RETURNING id, title, file_name AS "fileName", version,
+                     summary, suggested_questions AS "suggestedQuestions",
                      created_at AS "createdAt"`,
           [
             req.userId,
@@ -360,6 +370,8 @@ router.post(
             contentHash,
             logicalName,
             version,
+            documentSummary.summary,
+            JSON.stringify(documentSummary.suggestedQuestions),
           ]
         );
         doc = docInsert.rows[0];
@@ -420,6 +432,23 @@ router.post(
           })
         );
         res.status(400).json({ error: err.message });
+        return;
+      }
+      if (err instanceof DocumentSummaryGenerationError) {
+        console.error(
+          JSON.stringify({
+            event: "document.upload",
+            requestId: getRequestId(res),
+            userId: req.userId,
+            documentId,
+            chunkCount,
+            status: "error",
+            errorCode: getErrorCode(err),
+          })
+        );
+        res.status(502).json({
+          error: "Could not generate the document summary. Please try again.",
+        });
         return;
       }
       if (isDuplicateContentHashError(err)) {

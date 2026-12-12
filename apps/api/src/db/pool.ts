@@ -28,6 +28,8 @@ export async function initDb(): Promise<void> {
       logical_name TEXT,
       is_active BOOLEAN NOT NULL DEFAULT TRUE,
       superseded_at TIMESTAMPTZ,
+      summary TEXT,
+      suggested_questions JSONB,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
   `);
@@ -38,7 +40,9 @@ export async function initDb(): Promise<void> {
       ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1,
       ADD COLUMN IF NOT EXISTS logical_name TEXT,
       ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      ADD COLUMN IF NOT EXISTS superseded_at TIMESTAMPTZ;
+      ADD COLUMN IF NOT EXISTS superseded_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS summary TEXT,
+      ADD COLUMN IF NOT EXISTS suggested_questions JSONB;
   `);
 
   await pool.query(`

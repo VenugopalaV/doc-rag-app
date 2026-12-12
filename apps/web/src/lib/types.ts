@@ -9,6 +9,8 @@ export interface DocumentItem {
   fileName?: string;
   version?: number;
   createdAt?: string;
+  summary?: string | null;
+  suggestedQuestions?: string[] | null;
 }
 
 export interface ChatSession {

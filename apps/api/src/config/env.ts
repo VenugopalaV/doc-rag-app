@@ -36,6 +36,7 @@ export const env = {
   jwtSecret: required("JWT_SECRET"),
   databaseUrl: required("DATABASE_URL"),
   openaiApiKey: process.env.OPENAI_API_KEY || "",
+  geminiApiKey: process.env.GEMINI_API_KEY?.trim() || "",
   embeddingModel: process.env.EMBEDDING_MODEL || "text-embedding-3-small",
   chatModel: process.env.CHAT_MODEL || "gpt-4o-mini",
   maxVectorDistance,

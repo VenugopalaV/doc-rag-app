@@ -25,6 +25,9 @@ async function start(): Promise<void> {
   if (!env.openaiApiKey) {
     console.warn("Warning: OPENAI_API_KEY is not set in environment.");
   }
+  if (!env.geminiApiKey) {
+    console.warn("Warning: GEMINI_API_KEY is not set; document summaries will fail.");
+  }
   await initDb();
   app.listen(env.port, () => {
     console.log(`API running on http://localhost:${env.port}`);
