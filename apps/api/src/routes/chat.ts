@@ -431,6 +431,7 @@ router.post(
            JOIN documents d
              ON d.id = dc.document_id
             AND d.user_id = $1
+            AND d.is_active = TRUE
            WHERE dc.user_id = $1
              AND ($4::integer IS NULL OR dc.document_id = $4)
          ),

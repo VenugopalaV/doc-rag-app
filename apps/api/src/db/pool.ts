@@ -24,13 +24,52 @@ export async function initDb(): Promise<void> {
       title TEXT NOT NULL,
       file_name TEXT NOT NULL,
       content_hash TEXT,
+      version INTEGER NOT NULL DEFAULT 1,
+      logical_name TEXT,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      superseded_at TIMESTAMPTZ,
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
   `);
 
   await pool.query(`
     ALTER TABLE documents
-    ADD COLUMN IF NOT EXISTS content_hash TEXT;
+      ADD COLUMN IF NOT EXISTS content_hash TEXT,
+      ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1,
+      ADD COLUMN IF NOT EXISTS logical_name TEXT,
+      ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      ADD COLUMN IF NOT EXISTS superseded_at TIMESTAMPTZ;
+  `);
+
+  await pool.query(`
+    WITH legacy_documents AS (
+      SELECT id,
+             LOWER(BTRIM(file_name)) AS logical_name,
+             ROW_NUMBER() OVER (
+               PARTITION BY user_id, LOWER(BTRIM(file_name))
+               ORDER BY created_at ASC, id ASC
+             ) AS version,
+             COUNT(*) OVER (
+               PARTITION BY user_id, LOWER(BTRIM(file_name))
+             ) AS version_count
+      FROM documents
+      WHERE logical_name IS NULL
+    )
+    UPDATE documents AS d
+    SET logical_name = legacy_documents.logical_name,
+        version = legacy_documents.version,
+        is_active = legacy_documents.version = legacy_documents.version_count,
+        superseded_at = CASE
+          WHEN legacy_documents.version < legacy_documents.version_count
+            THEN COALESCE(d.superseded_at, d.created_at, NOW())
+          ELSE NULL
+        END
+    FROM legacy_documents
+    WHERE d.id = legacy_documents.id;
+  `);
+  await pool.query(`
+    ALTER TABLE documents
+      ALTER COLUMN logical_name SET NOT NULL;
   `);
 
   await pool.query(`
@@ -38,9 +77,17 @@ export async function initDb(): Promise<void> {
     ON documents(id, user_id);
   `);
   await pool.query(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_user_content_hash
+    DROP INDEX IF EXISTS idx_documents_user_content_hash;
+  `);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_user_active_content_hash
     ON documents(user_id, content_hash)
-    WHERE content_hash IS NOT NULL;
+    WHERE content_hash IS NOT NULL AND is_active = TRUE;
+  `);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_user_logical_active
+    ON documents(user_id, logical_name)
+    WHERE is_active = TRUE;
   `);
 
   await pool.query(`
@@ -115,6 +162,10 @@ export async function initDb(): Promise<void> {
 
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_documents_user_id ON documents(user_id);
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_documents_user_active
+    ON documents(user_id, is_active);
   `);
   await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_chunks_document_id ON document_chunks(document_id);

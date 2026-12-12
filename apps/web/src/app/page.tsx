@@ -34,6 +34,13 @@ export default function HomePage() {
   const [asking, setAsking] = useState(false);
   const [selectedDocumentId, setSelectedDocumentId] = useState("all");
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
+  const hasActiveFileMatch =
+    selectedFile !== null &&
+    docs.some(
+      (doc) =>
+        (doc.fileName || doc.title).trim().toLowerCase() ===
+        selectedFile.name.trim().toLowerCase()
+    );
 
   useEffect(() => {
     const savedToken = localStorage.getItem("docrag_token");
@@ -80,7 +87,14 @@ export default function HomePage() {
       }
       if (res.ok) {
         const data = await res.json();
-        setDocs(data.documents || []);
+        const documents: DocumentItem[] = data.documents || [];
+        setDocs(documents);
+        setSelectedDocumentId((selectedId) =>
+          selectedId !== "all" &&
+          !documents.some((doc) => String(doc.id) === selectedId)
+            ? "all"
+            : selectedId
+        );
       }
     } catch {
       // Ignore transient network error on initial load before API is started
@@ -240,7 +254,11 @@ export default function HomePage() {
         return;
       }
 
-      setUploadStatus(`Uploaded "${selectedFile.name}"`);
+      const versionLabel =
+        typeof data.document?.version === "number"
+          ? ` as version ${data.document.version}`
+          : "";
+      setUploadStatus(`Uploaded "${selectedFile.name}"${versionLabel}`);
       setSelectedFile(null);
       await fetchDocuments(token);
     } catch {
@@ -465,7 +483,11 @@ export default function HomePage() {
                 disabled={!selectedFile || uploading}
                 className="w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                {uploading ? "Uploading & indexing..." : "Upload"}
+                {uploading
+                  ? "Uploading & indexing..."
+                  : hasActiveFileMatch
+                    ? "Upload New Version"
+                    : "Upload & Index"}
               </button>
             </form>
             {uploadStatus && (
@@ -485,6 +507,9 @@ export default function HomePage() {
                     className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800"
                   >
                     {doc.title || doc.fileName || doc.id}
+                    <span className="ml-2 text-slate-500">
+                      v{doc.version ?? 1}
+                    </span>
                   </li>
                 ))}
               </ul>

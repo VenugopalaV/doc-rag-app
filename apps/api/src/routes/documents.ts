@@ -86,6 +86,7 @@ interface UploadedDocument {
   id: number;
   title: string;
   fileName: string;
+  version: number;
   createdAt: Date;
 }
 
@@ -162,7 +163,18 @@ function isDuplicateContentHashError(error: unknown): boolean {
     "code" in error &&
     error.code === "23505" &&
     "constraint" in error &&
-    error.constraint === "idx_documents_user_content_hash"
+    error.constraint === "idx_documents_user_active_content_hash"
+  );
+}
+
+function isActiveVersionConflictError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "23505" &&
+    "constraint" in error &&
+    error.constraint === "idx_documents_user_logical_active"
   );
 }
 
@@ -174,9 +186,10 @@ router.get(
   async (req: AuthRequest, res: Response): Promise<void> => {
     try {
       const result = await pool.query(
-        `SELECT id, title, file_name AS "fileName", created_at AS "createdAt"
+        `SELECT id, title, file_name AS "fileName", version,
+                created_at AS "createdAt"
          FROM documents
-         WHERE user_id = $1
+         WHERE user_id = $1 AND is_active = TRUE
          ORDER BY created_at DESC`,
         [req.userId]
       );
@@ -237,14 +250,18 @@ router.post(
     }
 
     const contentHash = createHash("sha256").update(file.buffer).digest("hex");
+    const logicalName = file.originalname.trim().toLowerCase();
     let documentId: number | null = null;
+    let supersededDocumentId: number | null = null;
     let chunkCount = 0;
 
     try {
       const duplicate = await pool.query(
         `SELECT id
          FROM documents
-         WHERE user_id = $1 AND content_hash = $2`,
+         WHERE user_id = $1
+           AND content_hash = $2
+           AND is_active = TRUE`,
         [req.userId, contentHash]
       );
       if (duplicate.rows.length > 0) {
@@ -285,11 +302,65 @@ router.post(
       let doc: UploadedDocument;
       try {
         await client.query("BEGIN");
+        await client.query(
+          "SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))",
+          [String(req.userId), logicalName]
+        );
+
+        const duplicateAfterLock = await client.query(
+          `SELECT id
+           FROM documents
+           WHERE user_id = $1
+             AND content_hash = $2
+             AND is_active = TRUE`,
+          [req.userId, contentHash]
+        );
+        if (duplicateAfterLock.rows.length > 0) {
+          await client.query("ROLLBACK");
+          console.info(
+            JSON.stringify({
+              event: "document.upload",
+              requestId: getRequestId(res),
+              userId: req.userId,
+              documentId: duplicateAfterLock.rows[0].id,
+              chunkCount: 0,
+              status: "duplicate",
+            })
+          );
+          res.status(409).json({ error: "This file has already been uploaded" });
+          return;
+        }
+
+        const previousVersions = await client.query<{ maxVersion: number }>(
+          `SELECT COALESCE(MAX(version), 0)::integer AS "maxVersion"
+           FROM documents
+           WHERE user_id = $1 AND logical_name = $2`,
+          [req.userId, logicalName]
+        );
+        const version = previousVersions.rows[0].maxVersion + 1;
+        const superseded = await client.query<{ id: number }>(
+          `UPDATE documents
+           SET is_active = FALSE, superseded_at = NOW()
+           WHERE user_id = $1 AND logical_name = $2 AND is_active = TRUE
+           RETURNING id`,
+          [req.userId, logicalName]
+        );
+        supersededDocumentId = superseded.rows[0]?.id ?? null;
+
         const docInsert = await client.query<UploadedDocument>(
-          `INSERT INTO documents (user_id, title, file_name, content_hash)
-           VALUES ($1, $2, $3, $4)
-           RETURNING id, title, file_name AS "fileName", created_at AS "createdAt"`,
-          [req.userId, file.originalname, file.originalname, contentHash]
+          `INSERT INTO documents
+             (user_id, title, file_name, content_hash, logical_name, version, is_active)
+           VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+           RETURNING id, title, file_name AS "fileName", version,
+                     created_at AS "createdAt"`,
+          [
+            req.userId,
+            file.originalname,
+            file.originalname,
+            contentHash,
+            logicalName,
+            version,
+          ]
         );
         doc = docInsert.rows[0];
         documentId = doc.id;
@@ -325,6 +396,8 @@ router.post(
           requestId: getRequestId(res),
           userId: req.userId,
           documentId: doc.id,
+          version: doc.version,
+          supersededDocumentId,
           chunkCount,
           status: "success",
         })
@@ -363,12 +436,30 @@ router.post(
         res.status(409).json({ error: "This file has already been uploaded" });
         return;
       }
+      if (isActiveVersionConflictError(err)) {
+        console.info(
+          JSON.stringify({
+            event: "document.upload",
+            requestId: getRequestId(res),
+            userId: req.userId,
+            documentId,
+            supersededDocumentId,
+            chunkCount,
+            status: "version_conflict",
+          })
+        );
+        res.status(409).json({
+          error: "This document was updated concurrently. Please retry the upload.",
+        });
+        return;
+      }
       console.error(
         JSON.stringify({
           event: "document.upload",
           requestId: getRequestId(res),
           userId: req.userId,
           documentId,
+          supersededDocumentId,
           chunkCount,
           status: "error",
           errorCode: getErrorCode(err),

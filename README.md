@@ -61,6 +61,9 @@ answer generation. Saved chat sessions retain user/assistant turns and
 retrieved sources. Follow-up questions are rewritten from the last three turns
 before retrieval. Authenticated chat and document requests have per-user and
 per-IP rate limits; these in-memory limits apply per API process.
+Uploading a file with a name that matches an active document creates the next
+version and supersedes the prior one. Older versions remain stored, while the
+document list and chat retrieval use only active versions.
 
 ## Decisions and trade-offs
 
@@ -76,8 +79,8 @@ per-IP rate limits; these in-memory limits apply per API process.
 
 ## Skipped items and risks
 
-- No OCR, versioned database migrations, or automated test suite yet.
 - No versioned database migrations or automated test suite yet.
+- No OCR pipeline or automated test suite yet.
 - Authenticated document and chat operations scope queries to the verified
   `req.userId`. A composite foreign key ensures every chunk has the same owner
   as its parent document; schema initialization fails if existing data violates
