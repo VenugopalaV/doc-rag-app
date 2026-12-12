@@ -1,8 +1,9 @@
-import { Router, Response } from "express";
+import { NextFunction, Router, Response } from "express";
 import { createHash } from "crypto";
 import multer from "multer";
 import { pool } from "../db/pool";
 import { AuthRequest, requireAuth } from "../middleware/auth";
+import { createUserRateLimiter } from "../middleware/rateLimit";
 import {
   extractTextFromFile,
   PdfExtractionError,
@@ -11,9 +12,58 @@ import { chunkText } from "../services/chunker";
 import { createEmbeddingsBatch } from "../services/openaiService";
 
 const router = Router();
+const MAX_FILE_SIZE = 15 * 1024 * 1024;
+const MAX_FILE_SIZE_MB = MAX_FILE_SIZE / (1024 * 1024);
+const limitDocumentList = createUserRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
+  message: "Too many document requests. Please try again shortly.",
+});
+const limitDocumentUploads = createUserRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 5,
+  message: "Upload limit reached. Please try again in a minute.",
+});
+
+class UnsupportedFileTypeError extends Error {
+  constructor() {
+    super("Unsupported file type. Please upload a .txt, .md, or .pdf file.");
+    this.name = "UnsupportedFileTypeError";
+  }
+}
+
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 15 * 1024 * 1024 }, // 15 MB
+  limits: { fileSize: MAX_FILE_SIZE },
+  fileFilter: (_req, file, callback) => {
+    const extension = file.originalname.toLowerCase().split(".").pop();
+    const acceptedMimeTypes: Record<string, string[]> = {
+      txt: ["", "application/octet-stream", "text/plain"],
+      md: [
+        "",
+        "application/octet-stream",
+        "text/markdown",
+        "text/plain",
+        "text/x-markdown",
+      ],
+      pdf: [
+        "",
+        "application/octet-stream",
+        "application/pdf",
+        "application/x-pdf",
+      ],
+    };
+
+    if (
+      !extension ||
+      !acceptedMimeTypes[extension]?.includes(file.mimetype.toLowerCase())
+    ) {
+      callback(new UnsupportedFileTypeError());
+      return;
+    }
+
+    callback(null, true);
+  },
 });
 
 interface UploadedDocument {
@@ -21,6 +71,44 @@ interface UploadedDocument {
   title: string;
   fileName: string;
   createdAt: Date;
+}
+
+function handleSingleFileUpload(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  upload.single("file")(req, res, (error: unknown) => {
+    if (!error) {
+      next();
+      return;
+    }
+    console.warn(
+      JSON.stringify({
+        event: "document.upload",
+        userId: req.userId,
+        documentId: null,
+        chunkCount: 0,
+        status: "rejected",
+        error: error instanceof Error ? error.message : String(error),
+      })
+    );
+    if (error instanceof multer.MulterError) {
+      if (error.code === "LIMIT_FILE_SIZE") {
+        res.status(413).json({
+          error: `File is too large. Maximum size is ${MAX_FILE_SIZE_MB} MB.`,
+        });
+        return;
+      }
+      res.status(400).json({ error: "Invalid file upload." });
+      return;
+    }
+    if (error instanceof UnsupportedFileTypeError) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    next(error);
+  });
 }
 
 function isDuplicateContentHashError(error: unknown): boolean {
@@ -37,6 +125,7 @@ function isDuplicateContentHashError(error: unknown): boolean {
 router.get(
   "/",
   requireAuth,
+  limitDocumentList,
   async (req: AuthRequest, res: Response): Promise<void> => {
     try {
       const result = await pool.query(
@@ -57,15 +146,28 @@ router.get(
 router.post(
   "/",
   requireAuth,
-  upload.single("file"),
+  limitDocumentUploads,
+  handleSingleFileUpload,
   async (req: AuthRequest, res: Response): Promise<void> => {
     const file = req.file;
     if (!file) {
+      console.warn(
+        JSON.stringify({
+          event: "document.upload",
+          userId: req.userId,
+          documentId: null,
+          chunkCount: 0,
+          status: "rejected",
+          error: "No file uploaded",
+        })
+      );
       res.status(400).json({ error: "No file uploaded" });
       return;
     }
 
     const contentHash = createHash("sha256").update(file.buffer).digest("hex");
+    let documentId: number | null = null;
+    let chunkCount = 0;
 
     try {
       const duplicate = await pool.query(
@@ -75,6 +177,15 @@ router.post(
         [req.userId, contentHash]
       );
       if (duplicate.rows.length > 0) {
+        console.info(
+          JSON.stringify({
+            event: "document.upload",
+            userId: req.userId,
+            documentId: duplicate.rows[0].id,
+            chunkCount: 0,
+            status: "duplicate",
+          })
+        );
         res.status(409).json({ error: "This file has already been uploaded" });
         return;
       }
@@ -85,6 +196,7 @@ router.post(
         file.mimetype
       );
       const chunks = chunkText(pages);
+      chunkCount = chunks.length;
 
       if (chunks.length === 0) {
         res
@@ -108,6 +220,7 @@ router.post(
           [req.userId, file.originalname, file.originalname, contentHash]
         );
         doc = docInsert.rows[0];
+        documentId = doc.id;
 
         for (let i = 0; i < chunks.length; i++) {
           const vectorLiteral = `[${embeddings[i].join(",")}]`;
@@ -134,20 +247,57 @@ router.post(
         client.release();
       }
 
+      console.info(
+        JSON.stringify({
+          event: "document.upload",
+          userId: req.userId,
+          documentId: doc.id,
+          chunkCount,
+          status: "success",
+        })
+      );
       res.status(201).json({
         document: doc,
         chunksCreated: chunks.length,
       });
     } catch (err) {
       if (err instanceof PdfExtractionError) {
+        console.error(
+          JSON.stringify({
+            event: "document.upload",
+            userId: req.userId,
+            documentId,
+            chunkCount,
+            status: "error",
+            error: err.message,
+          })
+        );
         res.status(400).json({ error: err.message });
         return;
       }
       if (isDuplicateContentHashError(err)) {
+        console.info(
+          JSON.stringify({
+            event: "document.upload",
+            userId: req.userId,
+            documentId,
+            chunkCount,
+            status: "duplicate",
+          })
+        );
         res.status(409).json({ error: "This file has already been uploaded" });
         return;
       }
-      console.error("Upload error:", err);
+      console.error(
+        JSON.stringify({
+          event: "document.upload",
+          userId: req.userId,
+          documentId,
+          chunkCount,
+          status: "error",
+          error: err instanceof Error ? err.message : String(err),
+        })
+      );
       res.status(500).json({ error: "Failed to process and index document" });
     }
   }

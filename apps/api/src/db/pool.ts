@@ -97,6 +97,10 @@ export async function initDb(): Promise<void> {
     ON document_chunks(user_id, document_id);
   `);
   await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_document_chunks_embedding_hnsw
+    ON document_chunks USING hnsw (embedding vector_cosine_ops);
+  `);
+  await pool.query(`
     CREATE INDEX IF NOT EXISTS idx_chunks_content_fts
     ON document_chunks USING GIN (to_tsvector('english', content));
   `);

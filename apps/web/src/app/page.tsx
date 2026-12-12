@@ -121,13 +121,18 @@ export default function HomePage() {
     const trimmed = question.trim();
     if (!trimmed || !token || asking) return;
 
+    const assistantId = `${Date.now()}-a`;
     const userMsg: ChatMessage = {
       id: `${Date.now()}-u`,
       role: "user",
       content: trimmed,
     };
 
-    setMessages((prev) => [...prev, userMsg]);
+    setMessages((prev) => [
+      ...prev,
+      userMsg,
+      { id: assistantId, role: "assistant", content: "" },
+    ]);
     setQuestion("");
     setAsking(true);
 
@@ -147,29 +152,105 @@ export default function HomePage() {
         }),
       });
 
-      const data = await res.json();
-      const replyText = res.ok
-        ? data.answer || "No answer returned."
-        : data.error || "Error getting answer.";
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Error getting answer.");
+      }
+      if (!res.body) {
+        throw new Error("The server did not provide a streaming response.");
+      }
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `${Date.now()}-a`,
-          role: "assistant",
-          content: replyText,
-          sources: res.ok ? (data.sources as ChatSource[]) || [] : [],
-        },
-      ]);
-    } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `${Date.now()}-err`,
-          role: "assistant",
-          content: "Could not reach the backend server.",
-        },
-      ]);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let streamError: string | null = null;
+      let receivedDoneEvent = false;
+
+      const handleEvent = (rawEvent: string) => {
+        for (const line of rawEvent.split("\n")) {
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice("data:".length).trim();
+          if (!payload) continue;
+
+          const event = JSON.parse(payload) as {
+            type?: string;
+            content?: string;
+            sources?: ChatSource[];
+            error?: string;
+          };
+          if (event.type === "sources" && Array.isArray(event.sources)) {
+            setMessages((prev) =>
+              prev.map((message) =>
+                message.id === assistantId
+                  ? { ...message, sources: event.sources }
+                  : message
+              )
+            );
+          } else if (event.type === "token" && event.content) {
+            setMessages((prev) =>
+              prev.map((message) =>
+                message.id === assistantId
+                  ? { ...message, content: message.content + event.content }
+                  : message
+              )
+            );
+          } else if (event.type === "error") {
+            streamError = event.error || "Failed to generate answer.";
+            setMessages((prev) =>
+              prev.map((message) =>
+                message.id === assistantId
+                  ? {
+                      ...message,
+                      content: message.content
+                        ? `${message.content}\n\n${streamError}`
+                        : streamError,
+                    }
+                  : message
+              )
+            );
+          } else if (event.type === "done") {
+            receivedDoneEvent = true;
+          }
+        }
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          buffer += decoder.decode(value, { stream: !done });
+          let separator = buffer.indexOf("\n\n");
+          while (separator !== -1) {
+            handleEvent(buffer.slice(0, separator));
+            buffer = buffer.slice(separator + 2);
+            separator = buffer.indexOf("\n\n");
+          }
+          if (done) break;
+        }
+        if (buffer.trim()) handleEvent(buffer);
+      } finally {
+        reader.releaseLock();
+      }
+
+      if (!receivedDoneEvent && !streamError) {
+        throw new Error("The response ended before the answer was complete.");
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Could not reach the backend server.";
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.id === assistantId
+            ? {
+                ...item,
+                content: item.content
+                  ? `${item.content}\n\n${message}`
+                  : message,
+              }
+            : item
+        )
+      );
     } finally {
       setAsking(false);
     }

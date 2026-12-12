@@ -50,9 +50,13 @@ The database can also be managed separately with `npm run db:up` and
 - `uploads/`: reserved for local uploads; ignored by Git.
 
 The API supports authenticated document uploads and chat. Uploads are
-deduplicated per user by SHA-256, chunked with page or section metadata, and
-retrieved with user-scoped vector and full-text search. Chat responses abstain
-when no chunks meet the cosine-distance threshold and include source snippets.
+limited to 15 MB and `.txt`, `.md`, or `.pdf` files, deduplicated per user by
+SHA-256, and split into overlapping chunks near paragraph, sentence, or newline
+boundaries. Embeddings are requested in bounded batches. Retrieval combines
+user-scoped vector and full-text search, with a cosine HNSW index. Chat responses
+stream over SSE, include source snippets, and abstain when no chunks meet the
+cosine-distance threshold. Authenticated chat and document requests have
+per-user rate limits; these in-memory limits apply per API process.
 
 ## Decisions and trade-offs
 

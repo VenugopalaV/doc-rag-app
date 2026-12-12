@@ -1,14 +1,20 @@
 import { Router, Response } from "express";
 import { pool } from "../db/pool";
 import { AuthRequest, requireAuth } from "../middleware/auth";
+import { createUserRateLimiter } from "../middleware/rateLimit";
 import {
   ABSTENTION_ANSWER,
   createEmbedding,
-  generateChatAnswer,
+  streamChatAnswer,
 } from "../services/openaiService";
 
 const router = Router();
 const MAX_COSINE_DISTANCE = 0.5;
+const limitChatRequests = createUserRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 10,
+  message: "Too many chat requests. Please try again in a minute.",
+});
 
 interface ChatMatch {
   documentId: number;
@@ -23,6 +29,7 @@ interface ChatMatch {
 router.post(
   "/",
   requireAuth,
+  limitChatRequests,
   async (req: AuthRequest, res: Response): Promise<void> => {
     const body = (req.body && typeof req.body === "object"
       ? req.body
@@ -49,6 +56,25 @@ router.post(
     }
 
     const question = body.question.trim();
+    const requestStartedAt = Date.now();
+    let retrievalMs: number | null = null;
+    let promptTokens: number | null = null;
+    let completionTokens: number | null = null;
+    let retrievedChunkCount = 0;
+    let retrievalCompleted = false;
+    let responseStarted = false;
+
+    const getTokenStatus = (): string => {
+      if (!retrievalCompleted) return "unavailable";
+      if (retrievedChunkCount === 0) return "not_applicable";
+      return promptTokens === null || completionTokens === null
+        ? "unavailable"
+        : "reported";
+    };
+
+    const sendEvent = (event: Record<string, unknown>) => {
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
 
     try {
       const qEmbedding = await createEmbedding(question);
@@ -139,21 +165,10 @@ router.post(
           MAX_COSINE_DISTANCE,
         ]
       );
+      retrievalMs = Date.now() - requestStartedAt;
+      retrievedChunkCount = matches.rows.length;
+      retrievalCompleted = true;
 
-      if (matches.rows.length === 0) {
-        res.json({ answer: ABSTENTION_ANSWER, sources: [] });
-        return;
-      }
-
-      const contextChunks = matches.rows.map((match, index) => {
-        const locator = match.pageNumber
-          ? `page ${match.pageNumber}`
-          : match.sectionTitle || `chunk ${match.chunkIndex + 1}`;
-        return `Source ${index + 1}: ${match.fileName}, ${locator}, chunk ${
-          match.chunkIndex + 1
-        }\n${match.content}`;
-      });
-      const answer = await generateChatAnswer(question, contextChunks);
       const sources = matches.rows.map((match) => ({
         documentId: match.documentId,
         filename: match.fileName,
@@ -167,10 +182,88 @@ router.post(
         score: match.score,
       }));
 
-      res.json({ answer, sources });
+      res.status(200).set({
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      });
+      responseStarted = true;
+      res.flushHeaders();
+      sendEvent({ type: "sources", sources });
+
+      if (matches.rows.length === 0) {
+        sendEvent({ type: "token", content: ABSTENTION_ANSWER });
+        sendEvent({ type: "done" });
+      } else {
+        const contextChunks = matches.rows.map((match, index) => {
+          const locator = match.pageNumber
+            ? `page ${match.pageNumber}`
+            : match.sectionTitle || `chunk ${match.chunkIndex + 1}`;
+          return `Source ${index + 1}: ${match.fileName}, ${locator}, chunk ${
+            match.chunkIndex + 1
+          }\n${match.content}`;
+        });
+        let receivedToken = false;
+
+        for await (const update of streamChatAnswer(question, contextChunks)) {
+          if (res.destroyed) break;
+          if (update.type === "token") {
+            receivedToken = true;
+            sendEvent(update);
+          } else {
+            promptTokens = update.promptTokens;
+            completionTokens = update.completionTokens;
+          }
+        }
+
+        if (!res.destroyed) {
+          if (!receivedToken) {
+            sendEvent({ type: "token", content: ABSTENTION_ANSWER });
+          }
+          sendEvent({ type: "done" });
+        }
+      }
+
+      console.info(
+        JSON.stringify({
+          event: "chat.request",
+          userId: req.userId,
+          documentId,
+          retrievedChunkCount,
+          retrievalMs,
+          durationMs: Date.now() - requestStartedAt,
+          tokenStatus: getTokenStatus(),
+          promptTokens,
+          completionTokens,
+          status: res.destroyed ? "disconnected" : "success",
+        })
+      );
+      if (!res.destroyed) res.end();
     } catch (err) {
-      console.error("Chat error:", err);
-      res.status(500).json({ error: "Failed to generate answer" });
+      console.error(
+        JSON.stringify({
+          event: "chat.request",
+          userId: req.userId,
+          documentId,
+          retrievedChunkCount,
+          retrievalMs,
+          durationMs: Date.now() - requestStartedAt,
+          tokenStatus: getTokenStatus(),
+          promptTokens,
+          completionTokens,
+          status: "error",
+          error: err instanceof Error ? err.message : String(err),
+        })
+      );
+      if (responseStarted) {
+        if (!res.destroyed) {
+          sendEvent({ type: "error", error: "Failed to generate answer" });
+          res.end();
+        }
+      } else {
+        res.status(500).json({ error: "Failed to generate answer" });
+      }
     }
   }
 );

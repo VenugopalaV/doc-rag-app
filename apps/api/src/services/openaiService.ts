@@ -36,27 +36,61 @@ export async function createEmbedding(text: string): Promise<number[]> {
   return validateEmbeddingDimensions(response.data[0].embedding);
 }
 
-export async function createEmbeddingsBatch(texts: string[]): Promise<number[][]> {
+export async function createEmbeddingsBatch(
+  texts: string[],
+  batchSize = 24
+): Promise<number[][]> {
   if (texts.length === 0) return [];
-  const response = await openai.embeddings.create(embeddingRequest(texts));
-  return response.data.map((item) =>
-    validateEmbeddingDimensions(item.embedding)
-  );
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2048) {
+    throw new RangeError("batchSize must be an integer between 1 and 2048");
+  }
+
+  const embeddings: number[][] = [];
+  for (let start = 0; start < texts.length; start += batchSize) {
+    const batch = texts.slice(start, start + batchSize);
+    try {
+      const response = await openai.embeddings.create(embeddingRequest(batch));
+      const orderedData = [...response.data].sort((a, b) => a.index - b.index);
+      if (orderedData.length !== batch.length) {
+        throw new Error(
+          `Embedding response returned ${orderedData.length} vectors for ${batch.length} chunks`
+        );
+      }
+      embeddings.push(
+        ...orderedData.map((item) => validateEmbeddingDimensions(item.embedding))
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Embedding batch ${Math.floor(start / batchSize) + 1} (chunks ${
+          start + 1
+        }-${start + batch.length}) failed: ${message}`,
+        { cause: error }
+      );
+    }
+  }
+
+  return embeddings;
 }
 
-export async function generateChatAnswer(
+export async function* streamChatAnswer(
   question: string,
   contextChunks: string[]
-): Promise<string> {
-  if (contextChunks.length === 0) return ABSTENTION_ANSWER;
+): AsyncGenerator<
+  | { type: "token"; content: string }
+  | { type: "usage"; promptTokens: number; completionTokens: number }
+> {
+  if (contextChunks.length === 0) return;
 
   const contextBlock = contextChunks
     .map((chunk, idx) => `--- Source ${idx + 1} ---\n${chunk}`)
     .join("\n\n");
 
-  const response = await openai.chat.completions.create({
+  const stream = await openai.chat.completions.create({
     model: env.chatModel,
     temperature: 0.2,
+    stream: true,
+    stream_options: { include_usage: true },
     messages: [
       {
         role: "system",
@@ -70,8 +104,17 @@ export async function generateChatAnswer(
     ],
   });
 
-  return (
-    response.choices[0]?.message?.content?.trim() ||
-    ABSTENTION_ANSWER
-  );
+  for await (const chunk of stream) {
+    const content = chunk.choices[0]?.delta?.content;
+    if (typeof content === "string" && content.length > 0) {
+      yield { type: "token", content };
+    }
+    if (chunk.usage) {
+      yield {
+        type: "usage",
+        promptTokens: chunk.usage.prompt_tokens,
+        completionTokens: chunk.usage.completion_tokens,
+      };
+    }
+  }
 }
