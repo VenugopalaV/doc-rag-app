@@ -305,7 +305,7 @@ router.delete(
              END
          WHERE message.user_id = $2
            AND message.sources @> jsonb_build_array(
-             jsonb_build_object('documentId', $1)
+             jsonb_build_object('documentId', $1::integer)
            )`,
         [documentId, req.userId, DELETED_DOCUMENT_MESSAGE]
       );
