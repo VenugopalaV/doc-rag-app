@@ -1,7 +1,9 @@
 # Chat With Your Documents
 
-A TypeScript monorepo scaffold for a document question-answering app. The web app
-uses Next.js, and the API uses Express with PostgreSQL and pgvector.
+An authenticated document question-answering app. Users can upload text,
+Markdown, and PDF files, then ask questions grounded in their contents. The
+Next.js website, Express API, and PostgreSQL database are deployed separately;
+Gemini provides embeddings, chat responses, and document summaries.
 
 ## Local setup
 
@@ -62,6 +64,73 @@ to `127.0.0.1` in `docker-compose.yml`. PostgreSQL only applies
 `POSTGRES_PASSWORD` when initializing a new data volume, so changing `.env`
 does not change the password of an existing database.
 
+## Cloud deployment
+
+The production website is <https://doc-rag-app-web.vercel.app/>. The API is
+hosted separately on Render at <https://doc-rag-app-56xt.onrender.com>. Keep
+provider credentials in the providers' environment-variable settings; never
+commit them or add them to `.env.example`.
+
+### Neon database
+
+1. Create a Neon project and database.
+2. In the Neon SQL Editor, enable pgvector and verify it is available:
+
+   ```sql
+   CREATE EXTENSION IF NOT EXISTS vector;
+   SELECT extname, extversion
+   FROM pg_extension
+   WHERE extname = 'vector';
+   ```
+
+3. Copy the pooled PostgreSQL connection string for the API's `DATABASE_URL`.
+   Keep the connection string private.
+
+The API also runs `CREATE EXTENSION IF NOT EXISTS vector` on startup.
+
+### Render API
+
+Create a Render Web Service connected to this repository. Leave the root
+directory blank so commands run from the monorepo root. Set:
+
+- **Build command:** `npm install && npm --workspace=apps/api run build`
+- **Start command:** `npm --workspace=apps/api run start`
+
+Set these variables in the Render service:
+
+| Variable | Value |
+| --- | --- |
+| `DATABASE_URL` | Neon pooled connection string |
+| `JWT_SECRET` | A unique, randomly generated secret |
+| `GEMINI_API_KEY` | A Gemini API key |
+| `FRONTEND_URL` | `https://doc-rag-app-web.vercel.app` |
+| `CHAT_MODEL` | `gemini-3.5-flash-lite` (recommended; verify current model support) |
+
+Render provides `PORT` automatically. The API health check is
+<https://doc-rag-app-56xt.onrender.com/health>; it should return
+`{"status":"ok"}`. Google model availability changes; check the
+[Gemini model list](https://aistudio.google.com/docs/models) when setting
+`CHAT_MODEL`.
+
+### Vercel website
+
+Import the same repository into Vercel, set the project root directory to
+`apps/web`, and use the Next.js defaults. Set this environment variable for the
+Production environment:
+
+| Variable | Value |
+| --- | --- |
+| `API_INTERNAL_URL` | `https://doc-rag-app-56xt.onrender.com` |
+
+The value is the Render API's public base URL without a trailing slash. The
+website's `/api` requests are forwarded there by `apps/web/next.config.ts`.
+Redeploy after changing environment variables so the new values take effect.
+
+To check the rewrite, request
+<https://doc-rag-app-web.vercel.app/api/auth/me> without signing in; the API
+should return `401` because the route requires authentication. Share the
+website URL, <https://doc-rag-app-web.vercel.app/>, with testers.
+
 ## Architecture
 
 - `apps/web`: Next.js App Router frontend.
@@ -80,9 +149,9 @@ user-scoped vector and full-text search, with a cosine HNSW index. Chat response
 stream over SSE and cite retrieved excerpts with clickable source previews.
 Chat, embeddings, and document summaries use Gemini through its OpenAI-compatible
 API. Set `GEMINI_API_KEY` in `.env`; `EMBEDDING_MODEL` and `CHAT_MODEL` select
-Gemini models. After chunking, each upload is summarized with Gemini 2.5 Flash
-into an executive summary and three suggested questions; these appear in the
-document sidebar and can be clicked to start a document-scoped chat.
+Gemini models. After chunking, each upload is summarized by the configured chat
+model into an executive summary and three suggested questions; these appear in
+the document sidebar and can be clicked to start a document-scoped chat.
 `MAX_VECTOR_DISTANCE` configures the cosine-distance cutoff (default `0.5`,
 valid range `0`–`2`); if no chunks meet it, the API abstains without invoking
 answer generation. Saved chat sessions retain user/assistant turns and
